@@ -1,0 +1,14 @@
+packages:
+  - packages/*
+  - apps/*
+
+# pnpm 10 uses onlyBuiltDependencies; pnpm 11+ uses allowBuilds.
+onlyBuiltDependencies:
+  - esbuild
+
+allowBuilds:
+  esbuild: true
+
+permissions:
+  "@reduxjs/toolkit":
+    skills: false

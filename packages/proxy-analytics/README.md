@@ -1,0 +1,310 @@
+# proxy-analytics
+
+Property-level usage analytics for JSON REST APIs. Find out which fields of each
+response your frontend actually reads, with no backend changes.
+
+Most REST endpoints return far more than the UI uses. `proxy-analytics` wraps
+the JSON your app receives in lightweight tracking proxies, records which
+properties are read, and batches anonymous counts (paths, never values) to a
+collector. The result is a per-endpoint, per-field report:
+
+```
+GET /api/products          6 responses
+  items[*].name            read in 6 / 6 (100%)
+  items[*].price.amount    read in 6 / 6 (100%)
+  items[*].vendor.internalCode   never read
+  items[*].seo.keywords          never read
+  ...49 of 59 fields never read
+```
+
+It's framework-agnostic: it intercepts `fetch`, `XMLHttpRequest` and
+`JSON.parse`, so it works with React, Vue, Svelte, vanilla JS and any HTTP
+client built on those (axios, ky, TanStack Query, SWR, RTK Query, ...).
+
+- ~9.4 KB min+gzip, no runtime dependencies
+- Only touches responses from the API roots you list; everything else passes through untouched
+- Never adds request headers, never changes request bodies
+- Parses and inventories responses in a web worker when available
+
+## Quick start
+
+```ts
+// Run this before your HTTP clients load (first import in your entry file).
+import { install } from 'proxy-analytics'
+
+install({
+	apis: 'https://api.myshop.com/v2', // required: what to track
+	endpoint: 'https://collector.myshop.com/collect', // where batches go
+})
+```
+
+That's it. Use your app normally; counts are flushed every 10 seconds and when
+the page is hidden.
+
+For local testing, this repo ships a reference collector with a dashboard; see
+the [workspace README](../../README.md).
+
+## Choosing what to track: `apis` and `ignore`
+
+`apis` is required, so tracking is always opt-in per API. Anything not matched
+(analytics beacons, CDNs, third-party SDKs, your collector) is forwarded to
+the native implementation with the exact same arguments and returned untouched.
+
+```ts
+install({
+	apis: ['/api', 'https://search.myshop.com'],
+	ignore: [
+		'/api/auth', // this path and everything under it
+		'/api/products/*/reviews', // * matches one path segment
+		'POST /api/upload', // only this method
+		/\/internal\//, // RegExp, tested against the full URL
+		(url, method) => url.searchParams.has('nocache'),
+	],
+})
+```
+
+| Pattern                                 | Matches                                                |
+| --------------------------------------- | ------------------------------------------------------ |
+| `'/api'`                                | same origin, path `/api` or `/api/...` (not `/apiary`) |
+| `'https://api.x.com/v2'`                | that origin, path under `/v2`                          |
+| `'/api/users/*/orders'`                 | `*` = exactly one segment; children included           |
+| `'GET /api/search'`                     | method-qualified                                       |
+| `'same-origin'`                         | everything on the page's origin                        |
+| `RegExp`                                | tested against the absolute URL                        |
+| `(url: URL, method: string) => boolean` | anything else                                          |
+
+## What gets recorded
+
+**Endpoints.** Requests are grouped as `METHOD /path`, with id-like segments
+(numbers, UUIDs, long hex) collapsed to `:id` and the query string dropped:
+`GET /api/products/123?ref=x` becomes `GET /api/products/:id`. Foreign origins
+are kept in the key. Override with `endpointKey`.
+
+**Paths.** Reads are normalised so arrays and id-keyed records aggregate:
+
+| Read                         | Path                    |
+| ---------------------------- | ----------------------- |
+| `data.items[3].price.amount` | `items[*].price.amount` |
+| `data.byId['8f3a…'].name`    | `byId.{*}.name`         |
+| `data['content-type']`       | `content-type`          |
+| `data['a.b']`                | `["a.b"]`               |
+
+**Counts are per response, not per read.** Rendering 500 products' prices
+counts once for `items[*].price.amount` in that response. Each counter answers
+"in how many responses was this field read?"
+
+**Direct vs bulk reads.** A targeted read (`product.price`, `'price' in product`)
+is _direct_. Reads that happen while something walks every key of an object
+(spread, `Object.assign`, `Object.entries`, `JSON.stringify`, deep-equal checks,
+structural sharing in query caches, store copies) are _bulk_. Bulk usually means
+the data was passed along rather than displayed, but it still matters: an
+object that's sent back in a PUT is "used" even if nothing renders it. The
+dashboard lets you count bulk reads as used or not.
+
+**Inventory.** To show fields that are _never_ read, each response's shape is
+inventoried (which paths exist), in a web worker when possible. The report
+includes how many responses contained each field, so read rates are relative
+to responses where the field was actually present.
+
+Only path strings and integer counts leave the browser. Values are never sent.
+
+## Getting the most useful data
+
+The tracker sees reads through the objects your API returned. It doesn't need
+to be perfect to be useful, but these practices make the numbers sharper:
+
+1. **Install first.** Import the module that calls `install()` before anything
+   else in your entry point, so it's in place before the first request.
+2. **Prefer passing response objects around over copying primitives out of
+   them.** If you do `const name = product.name` and store `name`, that read is
+   recorded (good) but later reads of `name` aren't (they're just strings). If
+   you store `product` and read `product.name` where it's used, every use is
+   attributed. Nested objects stay tracked even when their parent is spread:
+   `{ ...product }.price.amount` is still a tracked read of `price.amount`.
+3. **Normalisation and store copies show up as bulk.** Redux/RTK, Immer,
+   Valtio, Zustand and TanStack Query all work (see the compatibility table
+   below). Their internal walks are classified as bulk, and reads through the
+   stored data afterwards are still direct.
+4. **Use sampling in production.** `sampleRate: 0.05` tracks 5% of page
+   sessions. Unsampled sessions patch nothing at all, so they pay zero overhead.
+5. **Treat "never read" as a lead, not a verdict.** A field can be unread in
+   the web app but used by your mobile app, a partner, or a rarely visited
+   screen. Watch the report over enough sessions, versions and screens before
+   acting on it. The response and session counts tell you how much evidence
+   you have.
+
+## Compatibility
+
+Verified by the integration tests in this repo:
+
+| Library / API                                                    | Tracked | Notes                                                                         |
+| ---------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------- |
+| `fetch` + `Response#json()`                                      | yes     |                                                                               |
+| `fetch` + `Response#text()` + `JSON.parse`                       | yes     | via the scoped `JSON.parse` hook                                              |
+| `Response#clone()`                                               | yes     | each clone counts as a response                                               |
+| `XMLHttpRequest` (`responseText`, `responseType: 'json'`)        | yes     | independent of listener order                                                 |
+| axios (XHR and fetch adapters)                                   | yes     |                                                                               |
+| ky                                                               | yes     |                                                                               |
+| TanStack Query (`@tanstack/query-core`)                          | yes     | refetch structural sharing → bulk                                             |
+| SWR (React)                                                      | yes     | exact rendered fields reported                                                |
+| Redux Toolkit (auto-freeze, dev checks)                          | yes     | middleware walks → bulk; selectors → direct                                   |
+| Immer `produce`                                                  | yes     | frozen results stay tracked                                                   |
+| Zustand                                                          | yes     | stores references; reads tracked                                              |
+| Valtio                                                           | yes     | initial copy → bulk; later reads → direct                                     |
+| `structuredClone`, `postMessage`, IndexedDB, `history.pushState` | safe    | proxies are unwrapped automatically (they'd otherwise throw `DataCloneError`) |
+
+Node.js works too (`fetch` and `JSON.parse`), which is handy for testing.
+Pass `baseUrl` when using relative `apis` outside a browser.
+
+## Options
+
+```ts
+install({
+	apis, // required: UrlMatcher | UrlMatcher[]
+	ignore, // UrlMatcher | UrlMatcher[]
+	endpoint, // collector URL; omit to only feed plugins
+	sampleRate: 1, // fraction of page sessions tracked
+	flushInterval: 10000, // ms
+	endpointKey, // ({ method, url }) => string
+	trackErrors: false, // also track non-2xx JSON responses
+	intercept: { fetch: true, xhr: true, jsonParse: true, cloneSafety: true },
+	inventory: { sampleRate: 1, maxArrayItems: 100 },
+	paths: { dynamicKeys: DEFAULT_DYNAMIC_KEYS, maxKeysPerObject: 256, maxDepth: 32 },
+	worker: true, // true | false | URL of self-hosted dist/worker.js | () => Worker
+	baseUrl, // resolve relative apis outside browsers
+	plugins: [],
+	onError: (error, phase) => {},
+	debug: false,
+})
+```
+
+`install()` returns a handle:
+
+```ts
+const analytics = install({ ... })
+analytics.enabled            // false if this session wasn't sampled
+analytics.sessionId
+await analytics.flush()      // send now
+analytics.track(data, { endpoint: 'WS prices' }) // manual tracking
+analytics.uninstall()        // restore every patched global
+```
+
+Other exports: `unwrap(value)` returns raw data with no proxies and no
+recorded reads; `isTracked(value)`; `definePlugin(plugin)`;
+`defaultEndpointKey`; `DEFAULT_DYNAMIC_KEYS`.
+
+### Strict Content-Security-Policy
+
+The default worker is created from a blob URL. If your CSP blocks that
+(`worker-src` without `blob:`), the library falls back to the main thread
+automatically. To keep the work off the main thread, self-host the worker:
+
+```ts
+install({ apis: '/api', worker: '/static/proxy-analytics-worker.js' }) // copy of dist/worker.js
+```
+
+## Plugins
+
+Plugins hook into the lifecycle so future features (for example cooperating
+with a reverse proxy) can be added without changing the core. Every hook is
+optional and isolated: a throwing hook is reported via `onError` and skipped.
+
+```
+onRequest → (network) → onResponse → transformBody → transformData → onTrack
+          … app reads data … onFirstRead
+          … every flush …    onBatch
+```
+
+| Hook                     | Use it to                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------ |
+| `setup(api)`             | start timers, keep `api.flush` / `api.track` / `api.unwrap`; return a teardown |
+| `onRequest(e)`           | add headers with `e.setHeader()` (the core never does)                         |
+| `onResponse(e)`          | inspect status/headers; return `false` to leave a response untracked           |
+| `transformBody(text, e)` | rewrite the raw body before parsing (e.g. decode a compressed format)          |
+| `transformData(data, e)` | replace parsed data before it's wrapped                                        |
+| `onTrack(e)`             | observe tracked responses                                                      |
+| `onFirstRead(e)`         | first read of each path per response (opt-in; only wired if defined)           |
+| `onBatch(batch)`         | add `meta`, filter, or send elsewhere; return `false` to drop                  |
+
+```ts
+import { definePlugin, install } from 'proxy-analytics'
+
+const release = definePlugin({
+	name: 'release',
+	onBatch: (batch) => ({ ...batch, meta: { release: import.meta.env.VITE_RELEASE } }),
+})
+
+install({ apis: '/api', endpoint: '/collect', plugins: [release] })
+```
+
+### Manual tracking
+
+Data that doesn't arrive through `fetch`/XHR (WebSockets, SDK results) can be
+tracked explicitly:
+
+```ts
+socket.addEventListener('message', (e) => {
+	const update = analytics.track(JSON.parse(e.data), { endpoint: 'WS /prices' })
+	render(update)
+})
+```
+
+## Wire format (v1)
+
+Batches are POSTed as `text/plain` JSON (a CORS "simple request", so there's no
+preflight), via `sendBeacon` on page hide:
+
+```jsonc
+{
+	"v": 1,
+	"sid": "random-session-id",
+	"ts": 1764360000000,
+	"rate": 1, // session sample rate
+	"paths": ["items", "items[*]", "items[*].name"],
+	"endpoints": [
+		{
+			"key": "GET /api/products",
+			"responses": 3, // responses tracked in this window
+			"reads": [[0, 3, 3, 0], [2, 3, 3, 0]], // [pathIndex, any, direct, bulk]
+			"inventoried": 3,
+			"present": [[0, 3], [1, 3], [2, 3]] // [pathIndex, responsesContaining]
+		}
+	]
+}
+```
+
+## Performance
+
+Measured with `pnpm bench` (Node 22, numbers vary by machine):
+
+| Scenario                              | Raw     | Tracked                           |
+| ------------------------------------- | ------- | --------------------------------- |
+| Typical page: parse + render 20 items | 18 µs   | 31 µs (+13 µs)                    |
+| Parse + first render, 1,000 items     | 0.49 ms | 1.06 ms                           |
+| `JSON.stringify` 1,000 items          | 0.42 ms | 0.44 ms                           |
+| Spread-copy every item of 1,000       | 0.52 ms | 3.9 ms                            |
+| Re-read 1,000 already-tracked items   | 23 µs   | 380 µs (~50 ns per property read) |
+
+How it stays cheap:
+
+- Proxies are created lazily as objects are reached.
+- Each path is interned once.
+- Repeat reads hit a one-entry cache (a pointer compare).
+- `JSON.stringify` bypasses the traps entirely.
+- Field inventory happens in a worker.
+
+`sampleRate` is the main lever in production.
+
+## Known limitations
+
+- **Copied primitives aren't followed.** Reads after a value is copied out of the response aren't attributed. Copying usually implies use, and the copy itself is recorded.
+- **Same-task ambiguity.** A targeted read in the same synchronous task as a full walk of the same object (e.g. inside an Immer recipe that copies that object) can be folded into the bulk walk.
+- **Untracked body paths.** `Response#body` streams, `arrayBuffer()` and `blob()` aren't tracked. Neither are WebSocket messages, unless you use `track()`.
+- **Descriptor-based copies.** Code that copies via raw property descriptors (`Object.getOwnPropertyDescriptors`) gets untracked children.
+- **Inventory caps.** Inventory walks at most `maxArrayItems` elements per array, and objects with more than `maxKeysPerObject` keys collapse the overflow to `{*}`.
+- **Early-captured `fetch`.** Clients that captured `fetch` before `install()` ran bypass it. Install first.
+- **No other consumers.** Only this frontend's reads are visible. Other consumers of the same API aren't.
+
+## License
+
+MIT

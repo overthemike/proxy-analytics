@@ -1,0 +1,23 @@
+{
+	"name": "proxy-analytics-workspace",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"build": "pnpm --filter proxy-analytics build",
+		"test": "pnpm -r --if-present test",
+		"bench": "pnpm --filter proxy-analytics bench",
+		"typecheck": "pnpm -r --if-present typecheck",
+		"lint": "biome lint .",
+		"format": "biome format --write .",
+		"collector": "pnpm --filter @proxy-analytics/collector start",
+		"demo": "pnpm --filter proxy-analytics build:worker && pnpm --filter @proxy-analytics/demo dev",
+		"check:browser": "pnpm --filter @proxy-analytics/demo check"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.3.0",
+		"typescript": "^5.9.0"
+	},
+	"engines": {
+		"node": ">=20"
+	}
+}

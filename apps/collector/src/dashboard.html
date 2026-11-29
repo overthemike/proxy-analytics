@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>proxy-analytics · field usage</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%224%22 fill=%22%233b5bdb%22/%3E%3C/svg%3E" />
+<style>
+	:root {
+		--bg: #f6f7f9; --panel: #fff; --ink: #16181d; --muted: #667085; --line: #e4e7ec;
+		--accent: #3b5bdb; --used: #2f9e44; --bulk: #e8590c; --unused: #c92a2a; --track: #eef0f3;
+		--mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	}
+	@media (prefers-color-scheme: dark) {
+		:root { --bg: #0f1115; --panel: #171a21; --ink: #e6e8ee; --muted: #8b93a7; --line: #262b36;
+			--accent: #748ffc; --used: #51cf66; --bulk: #ff922b; --unused: #ff6b6b; --track: #222733; }
+	}
+	* { box-sizing: border-box; }
+	body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--ink); }
+	header { display: flex; align-items: center; gap: 24px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+	body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+	header h1 { font-size: 15px; margin: 0; font-weight: 650; letter-spacing: .01em; }
+	header h1 span { color: var(--muted); font-weight: 450; }
+	.stats { display: flex; gap: 18px; color: var(--muted); }
+	.stats b { color: var(--ink); font-variant-numeric: tabular-nums; }
+	.controls { margin-left: auto; display: flex; gap: 14px; align-items: center; }
+	label { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); cursor: pointer; }
+	button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 5px 11px; border-radius: 6px; cursor: pointer; }
+	button:hover { border-color: var(--accent); }
+	main { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; flex: 1; min-height: 0; }
+	nav { border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
+	.ep { padding: 10px 16px; border-bottom: 1px solid var(--line); cursor: pointer; }
+	.ep:hover { background: var(--track); }
+	.ep.active { background: var(--track); box-shadow: inset 3px 0 0 var(--accent); }
+	.ep .key { font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+	.method { font-weight: 700; color: var(--accent); }
+	.ep .meta { color: var(--muted); font-size: 12px; margin-top: 3px; display: flex; justify-content: space-between; }
+	.ep .unusedpct { color: var(--unused); font-weight: 600; }
+	section { padding: 18px 22px; overflow: auto; min-height: 0; }
+	.empty { color: var(--muted); padding: 40px; text-align: center; }
+	.summary { display: flex; gap: 28px; margin: 4px 0 16px; flex-wrap: wrap; }
+	.summary div { display: flex; flex-direction: column; }
+	.summary b { font-size: 22px; font-variant-numeric: tabular-nums; }
+	.summary span { color: var(--muted); font-size: 12px; }
+	.toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+	.toolbar input { font: inherit; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); min-width: 220px; }
+	.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+	.seg button { border: 0; border-radius: 0; border-right: 1px solid var(--line); }
+	.seg button:last-child { border-right: 0; }
+	.seg button.on { background: var(--accent); color: #fff; }
+	table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+	th, td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+	th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; background: var(--track); position: sticky; top: -18px; z-index: 1; }
+	th:first-child, td:first-child { text-align: left; }
+	td.field { font-family: var(--mono); font-size: 12.5px; }
+	tr.unused td.field { color: var(--unused); }
+	td.field .parent { color: var(--muted); }
+	.caret { border: 0; background: none; padding: 0; width: 18px; color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer; text-align: left; }
+	.caret:hover { color: var(--ink); }
+	.caret-spacer { display: inline-block; width: 18px; }
+	.inside { font-family: system-ui, sans-serif; font-size: 11px; color: var(--muted); margin-left: 10px; }
+	.inside b { color: var(--unused); font-weight: 600; }
+	.bar { display: inline-block; width: 90px; height: 7px; background: var(--track); border-radius: 4px; vertical-align: middle; margin-left: 8px; overflow: hidden; position: relative; }
+	.bar i { position: absolute; inset: 0 auto 0 0; background: var(--used); }
+	.bar i.b { background: var(--bulk); }
+	.pill { font-size: 11px; padding: 2px 8px; border-radius: 99px; font-weight: 600; }
+	.pill.used { color: var(--used); background: color-mix(in srgb, var(--used) 14%, transparent); }
+	.pill.bulk { color: var(--bulk); background: color-mix(in srgb, var(--bulk) 14%, transparent); }
+	.pill.unused { color: var(--unused); background: color-mix(in srgb, var(--unused) 14%, transparent); }
+	.muted { color: var(--muted); }
+	.legend { color: var(--muted); font-size: 12px; margin-top: 10px; max-width: 900px; }
+</style>
+</head>
+<body>
+<header>
+	<h1>proxy-analytics <span>field usage</span></h1>
+	<div class="stats">
+		<div>sessions <b id="s-sessions">0</b></div>
+		<div>batches <b id="s-batches">0</b></div>
+		<div>endpoints <b id="s-endpoints">0</b></div>
+		<div class="muted" id="s-updated"></div>
+	</div>
+	<div class="controls">
+		<label title="Reads during spreads, JSON.stringify, store copies and deep compares. They usually mean the data was passed along, not that a field was displayed."><input type="checkbox" id="bulk-used" checked /> count bulk reads as used</label>
+		<label><input type="checkbox" id="auto" checked /> live</label>
+		<button id="reset" type="button">Reset data</button>
+	</div>
+</header>
+<main>
+	<nav id="endpoints"><div class="empty">Waiting for data…</div></nav>
+	<section id="detail"><div class="empty">Select an endpoint.</div></section>
+</main>
+<script type="module">
+	const $ = (id) => document.getElementById(id)
+	const el = (tag, props = {}, ...children) => {
+		const node = Object.assign(document.createElement(tag), props)
+		for (const c of children) node.append(c)
+		return node
+	}
+	const pct = (n) => (Number.isFinite(n) ? `${Math.round(n * 100)}%` : '–')
+
+	let report = null
+	let selected = localStorage.getItem('pa.selected')
+	let filter = 'all'
+	let query = ''
+
+	// Collapsed tree rows, remembered per endpoint: { [endpointKey]: string[] }
+	const collapsedStore = (() => {
+		try { return JSON.parse(localStorage.getItem('pa.collapsed') ?? '{}') } catch { return {} }
+	})()
+	const collapsedFor = (key) => new Set(collapsedStore[key] ?? [])
+	const saveCollapsed = (key, set) => {
+		collapsedStore[key] = [...set]
+		localStorage.setItem('pa.collapsed', JSON.stringify(collapsedStore))
+	}
+	/** True if `child` is nested anywhere under `parent` ("items" → "items[*].price"). */
+	const isUnder = (parent, child) =>
+		child.length > parent.length && child.startsWith(parent) && (child[parent.length] === '.' || child[parent.length] === '[')
+
+	// Path helpers: "items[*].price.amount" → segments
+	const SEG = /\[\*\]|\{\*\}|\["(?:[^"\\]|\\.)*"\]|[^.[]+/g
+	const segments = (p) => p.match(SEG) ?? []
+	const comparePaths = (a, b) => {
+		const x = segments(a), y = segments(b)
+		for (let i = 0; i < Math.min(x.length, y.length); i++) {
+			if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1
+		}
+		return x.length - y.length
+	}
+
+	const usedCount = (p) => ($('bulk-used').checked ? p.any : p.direct)
+	/** Estimated responses that contained the path (inventory may be sampled). */
+	const denominator = (ep, p) =>
+		ep.inventoried > 0 && p.present > 0 ? (p.present / ep.inventoried) * ep.responses : ep.responses
+	const status = (p) => {
+		if (p.any === 0) return 'unused'
+		if (p.direct === 0) return 'bulk'
+		return 'used'
+	}
+	const isLeafish = (ep, path) => !ep.paths.some((q) => q.path !== path && q.path.startsWith(path) && /^[.[]/.test(q.path.slice(path.length)))
+
+	const endpointSummary = (ep) => {
+		const fields = ep.paths.filter((p) => p.present > 0 && isLeafish(ep, p.path))
+		const unused = fields.filter((p) => usedCount(p) === 0)
+		return { fields: fields.length, unused: unused.length }
+	}
+
+	function renderEndpoints() {
+		const nav = $('endpoints')
+		nav.replaceChildren()
+		if (!report || report.endpoints.length === 0) {
+			nav.append(el('div', { className: 'empty', textContent: 'Waiting for data…' }))
+			return
+		}
+		if (!selected || !report.endpoints.some((e) => e.key === selected)) selected = report.endpoints[0].key
+		for (const ep of report.endpoints) {
+			const [method, ...rest] = ep.key.split(' ')
+			const { fields, unused } = endpointSummary(ep)
+			const item = el(
+				'div',
+				{ className: `ep${ep.key === selected ? ' active' : ''}`, onclick: () => { selected = ep.key; localStorage.setItem('pa.selected', selected); render() } },
+				el('div', { className: 'key' }, el('span', { className: 'method', textContent: method }), ` ${rest.join(' ')}`),
+				el('div', { className: 'meta' },
+					el('span', { textContent: `${ep.responses} responses · ${ep.sessions} sessions` }),
+					fields > 0 ? el('span', { className: 'unusedpct', textContent: `${unused}/${fields} fields unused` }) : el('span'),
+				),
+			)
+			nav.append(item)
+		}
+	}
+
+	function renderDetail() {
+		const section = $('detail')
+		section.replaceChildren()
+		const ep = report?.endpoints.find((e) => e.key === selected)
+		if (!ep) {
+			section.append(el('div', { className: 'empty', textContent: 'Select an endpoint.' }))
+			return
+		}
+		const { fields, unused } = endpointSummary(ep)
+		section.append(
+			el('h2', { style: 'margin:0 0 4px;font: 600 16px var(--mono)', textContent: ep.key }),
+			el('div', { className: 'summary' },
+				...[
+					[ep.responses, 'responses tracked'],
+					[ep.inventoried, 'responses inventoried'],
+					[ep.sessions, 'sessions'],
+					[fields, 'leaf fields seen'],
+					[unused, 'never read'],
+					[pct(fields ? unused / fields : NaN), 'of fields unused'],
+				].map(([v, l]) => el('div', {}, el('b', { textContent: String(v) }), el('span', { textContent: l }))),
+			),
+		)
+
+		const seg = el('div', { className: 'seg' })
+		for (const [id, label] of [['all', 'All'], ['unused', 'Never read'], ['bulk', 'Bulk only'], ['used', 'Read']]) {
+			seg.append(el('button', { className: filter === id ? 'on' : '', textContent: label, onclick: () => { filter = id; renderDetail() } }))
+		}
+		const search = el('input', { placeholder: 'Filter fields…', value: query, oninput: (e) => { query = e.target.value; renderRows() } })
+		const expandAll = el('button', { textContent: 'Expand all', onclick: () => { saveCollapsed(ep.key, new Set()); renderRows() } })
+		const collapseAll = el('button', { textContent: 'Collapse all', onclick: () => {
+			const rows = [...ep.paths].sort((a, b) => comparePaths(a.path, b.path))
+			const parents = rows.filter((r, i) => rows[i + 1] && isUnder(r.path, rows[i + 1].path)).map((r) => r.path)
+			saveCollapsed(ep.key, new Set(parents))
+			renderRows()
+		} })
+		section.append(el('div', { className: 'toolbar' }, seg, search, expandAll, collapseAll))
+
+		const tbody = el('tbody')
+		const table = el('table', {},
+			el('thead', {}, el('tr', {}, ...['Field', 'Present in', 'Read in', 'Direct', 'Bulk', ''].map((h) => el('th', { textContent: h })))),
+			tbody,
+		)
+		section.append(table, el('p', { className: 'legend', textContent:
+			'Counts are responses, not reads: a list of 50 products whose price is rendered counts once for items[*].price. ' +
+			'"Present in" comes from the field inventory; "Read in" is relative to responses that contained the field. ' +
+			'Direct = targeted reads (obj.price). Bulk = reads during spreads, JSON.stringify, store copies and deep compares.' }))
+
+		/** Summary shown on a collapsed row: how many nested fields there are and how many are never read. */
+		function collapsedHint(ep, rows, path) {
+			const nested = rows.filter((r) => isUnder(path, r.path) && r.present > 0)
+			const unused = nested.filter((r) => usedCount(r) === 0).length
+			return el('span', { className: 'inside' },
+				`${nested.length} nested`,
+				...(unused > 0 ? [' · ', el('b', { textContent: `${unused} never read` })] : []))
+		}
+
+		function renderRows() {
+			tbody.replaceChildren()
+			const rows = [...ep.paths].sort((a, b) => comparePaths(a.path, b.path))
+			const q = query.trim().toLowerCase()
+			// Indented tree only when every row is shown; filtered views show full paths
+			// so a child never appears to belong to an unrelated row above it.
+			const tree = filter === 'all' && q === ''
+			expandAll.disabled = collapseAll.disabled = !tree
+			// Sorted in tree order, so a row has children iff the next row is nested under it.
+			const parents = new Set()
+			for (let i = 0; i < rows.length - 1; i++) {
+				if (isUnder(rows[i].path, rows[i + 1].path)) parents.add(rows[i].path)
+			}
+			const collapsed = collapsedFor(ep.key)
+			let hiddenUnder = null
+			for (const p of rows) {
+				if (tree) {
+					if (hiddenUnder !== null && isUnder(hiddenUnder, p.path)) continue
+					hiddenUnder = null
+				}
+				const isParent = tree && parents.has(p.path)
+				const isCollapsed = isParent && collapsed.has(p.path)
+				if (isCollapsed) hiddenUnder = p.path
+				const st = status(p)
+				const counted = usedCount(p)
+				if (filter === 'unused' && counted !== 0) continue
+				if (filter === 'bulk' && st !== 'bulk') continue
+				if (filter === 'used' && counted === 0) continue
+				if (q && !p.path.toLowerCase().includes(q)) continue
+				const segs = segments(p.path)
+				const depth = Math.max(segs.length - 1, 0)
+				const denom = denominator(ep, p)
+				const rate = denom > 0 ? Math.min(counted / denom, 1) : 0
+				const bulkRate = denom > 0 ? Math.min(p.bulk / denom, 1) : 0
+				const shown = $('bulk-used').checked ? st : (p.direct > 0 ? 'used' : 'unused')
+				const bar = el('span', { className: 'bar' })
+				if ($('bulk-used').checked) bar.append(el('i', { className: 'b', style: `width:${Math.round(Math.min(rate, 1) * 100)}%` }))
+				bar.append(el('i', { style: `width:${Math.round(Math.min(denom > 0 ? p.direct / denom : 0, 1) * 100)}%` }))
+				tbody.append(el('tr', { className: shown === 'unused' ? 'unused' : '' },
+					tree
+						? el('td', { className: 'field', style: `padding-left:${10 + depth * 18}px`, title: p.path },
+							isParent
+								? el('button', {
+									className: 'caret',
+									textContent: isCollapsed ? '▸' : '▾',
+									title: isCollapsed ? 'Expand' : 'Collapse',
+									ariaExpanded: String(!isCollapsed),
+									onclick: () => {
+										if (collapsed.has(p.path)) collapsed.delete(p.path)
+										else collapsed.add(p.path)
+										saveCollapsed(ep.key, collapsed)
+										renderRows()
+									},
+								})
+								: el('span', { className: 'caret-spacer' }),
+							segs[segs.length - 1] ?? p.path,
+							...(isCollapsed ? [collapsedHint(ep, rows, p.path)] : []))
+						: el('td', { className: 'field', title: p.path },
+							el('span', { className: 'parent', textContent: p.path.slice(0, p.path.length - (segs[segs.length - 1] ?? '').length) }),
+							segs[segs.length - 1] ?? p.path),
+					el('td', { textContent: ep.inventoried > 0 ? `${p.present} / ${ep.inventoried} (${pct(p.present / ep.inventoried)})` : '–' }),
+					el('td', {}, `${counted} / ${Math.round(denom)} (${pct(rate)})`, bar),
+					el('td', { textContent: String(p.direct) }),
+					el('td', { textContent: String(p.bulk), title: bulkRate ? pct(bulkRate) : '' }),
+					el('td', {}, el('span', { className: `pill ${shown}`, textContent: shown === 'bulk' ? 'bulk only' : shown === 'unused' ? 'never read' : 'read' })),
+				))
+			}
+			if (!tbody.children.length) tbody.append(el('tr', {}, el('td', { colSpan: 6, className: 'muted', textContent: 'No fields match.' })))
+		}
+		renderRows()
+	}
+
+	function render() {
+		$('s-sessions').textContent = report?.sessions ?? 0
+		$('s-batches').textContent = report?.batches ?? 0
+		$('s-endpoints').textContent = report?.endpoints.length ?? 0
+		$('s-updated').textContent = report ? `updated ${new Date(report.generatedAt).toLocaleTimeString()}` : ''
+		renderEndpoints()
+		renderDetail()
+	}
+
+	async function load() {
+		try {
+			const res = await fetch('/api/report', { cache: 'no-store' })
+			const next = await res.json()
+			const changed = JSON.stringify(next.endpoints) !== JSON.stringify(report?.endpoints)
+			report = next
+			if (changed || !document.activeElement || document.activeElement.tagName !== 'INPUT') render()
+			else $('s-updated').textContent = `updated ${new Date(report.generatedAt).toLocaleTimeString()}`
+		} catch {
+			$('s-updated').textContent = 'collector unreachable'
+		}
+	}
+
+	$('bulk-used').onchange = render
+	$('reset').onclick = async () => {
+		if (!confirm('Clear all collected data?')) return
+		await fetch('/api/reset', { method: 'POST' })
+		await load()
+	}
+	setInterval(() => { if ($('auto').checked) load() }, 2000)
+	load()
+</script>
+</body>
+</html>

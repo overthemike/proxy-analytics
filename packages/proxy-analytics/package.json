@@ -1,0 +1,72 @@
+{
+	"name": "proxy-analytics",
+	"version": "0.1.0",
+	"description": "Property-level usage analytics for JSON REST APIs: find out which response fields your frontend actually reads.",
+	"author": "Michael Sweeney <overthemike@gmail.com>",
+	"license": "MIT",
+	"type": "module",
+	"sideEffects": false,
+	"main": "./dist/index.cjs",
+	"module": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		"./package.json": "./package.json",
+		".": {
+			"import": {
+				"types": "./dist/index.d.ts",
+				"default": "./dist/index.js"
+			},
+			"require": {
+				"types": "./dist/index.d.cts",
+				"default": "./dist/index.cjs"
+			}
+		},
+		"./worker.js": "./dist/worker.js"
+	},
+	"files": [
+		"dist",
+		"README.md"
+	],
+	"scripts": {
+		"build:worker": "node scripts/build-worker.mjs",
+		"build": "pnpm build:worker && tsup && node scripts/build-worker.mjs --dist",
+		"pretest": "pnpm build:worker",
+		"test": "vitest run",
+		"test:watch": "vitest",
+		"bench": "pnpm build:worker && tsx bench/run.ts",
+		"pretypecheck": "pnpm build:worker",
+		"typecheck": "tsc --noEmit -p tsconfig.json"
+	},
+	"keywords": [
+		"analytics",
+		"api",
+		"rest",
+		"json",
+		"overfetching",
+		"proxy",
+		"fetch",
+		"xhr",
+		"field-usage"
+	],
+	"devDependencies": {
+		"@reduxjs/toolkit": "^2.15.0",
+		"@tanstack/query-core": "^5.108.4",
+		"@testing-library/react": "^16.3.3",
+		"@types/node": "^26.6.11",
+		"@types/react": "^19.3.3",
+		"@types/react-dom": "^19.3.0",
+		"axios": "^1.21.1",
+		"esbuild": "^0.28.2",
+		"immer": "^11.2.13",
+		"jsdom": "^31.0.1",
+		"ky": "^2.2.0",
+		"react": "^19.3.1",
+		"react-dom": "^19.3.1",
+		"swr": "^2.5.1",
+		"tsup": "^9.0.0",
+		"tsx": "^4.23.15",
+		"valtio": "^2.3.2",
+		"vitest": "^5.1.2",
+		"zustand": "^5.1.0"
+	}
+}

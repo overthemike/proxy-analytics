@@ -1,0 +1,10 @@
+{
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		"types": ["node"],
+		"paths": {
+			"proxy-analytics": ["../../packages/proxy-analytics/src/index.ts"]
+		}
+	},
+	"include": ["src", "tests"]
+}

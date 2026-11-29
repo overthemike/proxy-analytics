@@ -1,0 +1,12 @@
+{
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		"types": ["node", "vite/client"],
+		"paths": {
+			"proxy-analytics": ["../../packages/proxy-analytics/src/index.ts"],
+			"@proxy-analytics/collector": ["../collector/src/index.ts"]
+		},
+		"allowImportingTsExtensions": true
+	},
+	"include": ["src", "server", "scripts", "vite.config.ts"]
+}

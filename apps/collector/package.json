@@ -1,0 +1,24 @@
+{
+	"name": "@proxy-analytics/collector",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Reference collector + dashboard for proxy-analytics (in-memory, for local testing).",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": {
+		"start": "tsx src/cli.ts",
+		"dev": "tsx watch src/cli.ts",
+		"test": "vitest run",
+		"typecheck": "tsc --noEmit -p tsconfig.json"
+	},
+	"dependencies": {
+		"proxy-analytics": "workspace:*"
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.11",
+		"tsx": "^4.23.15",
+		"vitest": "^5.1.2"
+	}
+}

@@ -1,0 +1,168 @@
+import type { Fence, Route } from './fence'
+import type { PluginRunner, ReportError } from './plugins'
+import type { PathTable } from './tracker/paths'
+import type { EndpointStats, Tracker } from './tracker/proxy'
+import type { Inventory } from './transport/inventory'
+import type { ResponseEvent } from './types'
+
+/**
+ * Everything the interceptors need, in one place. Interceptors decide *whether*
+ * a response is fenced; the engine decides what tracking means.
+ */
+export interface Engine {
+	readonly fence: Fence
+	readonly plugins: PluginRunner
+	readonly report: ReportError
+	readonly table: PathTable
+	/** The real JSON.parse, captured before patching. */
+	readonly nativeParse: typeof JSON.parse
+	readonly stats: Map<string, EndpointStats>
+
+	event(
+		transport: ResponseEvent['transport'],
+		route: Route,
+		status: number,
+		header: (name: string) => string | null,
+	): ResponseEvent
+	/** Status, content type and plugin veto. */
+	accepts(event: ResponseEvent): boolean
+	transformBody(text: string, event: ResponseEvent): string
+	/** Response#json path: parse with the native parser, then track. Parse errors propagate. */
+	parseAndTrack(text: string, event: ResponseEvent): unknown
+	/** Wrap already-parsed data. Never throws; returns raw data on internal errors. */
+	track(data: unknown, event: ResponseEvent, text: string | undefined): unknown
+	/** Register a body that the app will JSON.parse itself (axios, ky, Response#text). */
+	expectParse(text: string, event: ResponseEvent): void
+	/** Used by the JSON.parse hook. */
+	takeExpected(text: string): ResponseEvent | undefined
+	hasExpected(): boolean
+	dispose(): void
+}
+
+export interface EngineConfig {
+	readonly fence: Fence
+	readonly plugins: PluginRunner
+	readonly report: ReportError
+	readonly tracker: Tracker
+	readonly inventory: Inventory
+	readonly inventorySampleRate: number
+	readonly trackErrors: boolean
+	readonly parseTtl: number
+	/** False when the JSON.parse hook isn't installed; expectParse is then a no-op. */
+	readonly expectParses: boolean
+}
+
+const JSON_TYPE = /[/+]json\b/i
+
+export function createEngine(config: EngineConfig): Engine {
+	const { plugins, report, tracker, inventory } = config
+	const nativeParse = JSON.parse
+	const stats = new Map<string, EndpointStats>()
+	const expected = new Map<string, ResponseEvent[]>()
+	const timers = new Set<ReturnType<typeof setTimeout>>()
+
+	const statsFor = (key: string): EndpointStats => {
+		let s = stats.get(key)
+		if (s === undefined) {
+			s = { key, responses: 0, counts: new Map() }
+			stats.set(key, s)
+		}
+		return s
+	}
+
+	const track = (data: unknown, event: ResponseEvent, text: string | undefined): unknown => {
+		try {
+			const value = plugins.transformData(data, event)
+			if (typeof value !== 'object' || value === null) return value
+			const s = statsFor(event.endpoint)
+			const wrapped = tracker.wrap(value, s)
+			if (wrapped === value) return value // not trackable (class instance etc.)
+			s.responses++
+			if (config.inventorySampleRate >= 1 || Math.random() < config.inventorySampleRate) {
+				inventory.offer(event.endpoint, text, value)
+			}
+			plugins.onTrack(event)
+			return wrapped
+		} catch (error) {
+			report(error, 'track')
+			return data
+		}
+	}
+
+	return {
+		fence: config.fence,
+		plugins,
+		report,
+		table: tracker.table,
+		nativeParse,
+		stats,
+
+		event(transport, route: Route, status, header) {
+			return {
+				transport,
+				url: route.url,
+				method: route.method,
+				endpoint: route.endpoint,
+				status,
+				header,
+			}
+		},
+
+		accepts(event) {
+			if (!config.trackErrors && (event.status < 200 || event.status >= 300)) return false
+			const type = event.header('content-type')
+			if (type === null || !JSON_TYPE.test(type)) return false
+			return plugins.onResponse(event)
+		},
+
+		transformBody(text, event) {
+			return plugins.transformBody(text, event)
+		},
+
+		parseAndTrack(text, event) {
+			const data: unknown = nativeParse(text)
+			return track(data, event, text)
+		},
+
+		track,
+
+		expectParse(text, event) {
+			if (!config.expectParses || text.length === 0) return
+			let list = expected.get(text)
+			if (list === undefined) {
+				list = []
+				expected.set(text, list)
+			}
+			list.push(event)
+			const timer = setTimeout(() => {
+				timers.delete(timer)
+				const current = expected.get(text)
+				if (current === undefined) return
+				const i = current.indexOf(event)
+				if (i !== -1) current.splice(i, 1)
+				if (current.length === 0) expected.delete(text)
+			}, config.parseTtl)
+			;(timer as unknown as { unref?: () => void }).unref?.()
+			timers.add(timer)
+		},
+
+		takeExpected(text) {
+			const list = expected.get(text)
+			if (list === undefined) return undefined
+			const event = list.shift()
+			if (list.length === 0) expected.delete(text)
+			return event
+		},
+
+		hasExpected() {
+			return expected.size > 0
+		},
+
+		dispose() {
+			for (const t of timers) clearTimeout(t)
+			timers.clear()
+			expected.clear()
+			inventory.dispose()
+		},
+	}
+}

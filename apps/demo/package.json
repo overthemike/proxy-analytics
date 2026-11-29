@@ -1,0 +1,25 @@
+{
+	"name": "@proxy-analytics/demo",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "tsx scripts/dev.ts",
+		"api": "tsx scripts/api-only.ts",
+		"build": "vite build",
+		"typecheck": "tsc --noEmit -p tsconfig.json",
+		"check": "tsx scripts/browser-check.ts"
+	},
+	"dependencies": {
+		"@proxy-analytics/collector": "workspace:*",
+		"axios": "^1.21.1",
+		"ky": "^2.2.0",
+		"proxy-analytics": "workspace:*"
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.11",
+		"playwright-core": "^1.65.1",
+		"tsx": "^4.23.15",
+		"vite": "^8.4.0"
+	}
+}

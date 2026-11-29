@@ -1,0 +1,222 @@
+import {
+	DEFAULT_FLUSH_INTERVAL,
+	DEFAULT_INVENTORY_MAX_ARRAY_ITEMS,
+	DEFAULT_MAX_DEPTH,
+	DEFAULT_MAX_KEYS_PER_OBJECT,
+	DEFAULT_PARSE_TTL,
+	GLOBAL_KEY,
+	LIBRARY_NAME,
+} from './constants'
+import { createEngine } from './engine'
+import { createFence } from './fence'
+import { patchCloneSafety } from './intercept/clone-safety'
+import { patchFetch } from './intercept/fetch'
+import { patchJsonParse } from './intercept/json-parse'
+import { patchXhr } from './intercept/xhr'
+import { createPluginRunner, type ReportError } from './plugins'
+import { createPathTable, DEFAULT_DYNAMIC_KEYS, type PathConfig } from './tracker/paths'
+import { createTracker, rawOf, unwrap } from './tracker/proxy'
+import { buildBatch, createSender, takeReads } from './transport/batch'
+import { createMainInventory, type Inventory } from './transport/inventory'
+import { createWorkerInventory } from './transport/worker-inventory'
+import type {
+	Batch,
+	PluginApi,
+	ProxyAnalytics,
+	ProxyAnalyticsOptions,
+	ResponseEvent,
+} from './types'
+
+type Registry = Record<symbol, ProxyAnalytics | undefined>
+
+const randomId = (): string => {
+	const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
+	if (typeof c?.randomUUID === 'function') return c.randomUUID()
+	return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
+
+const disabledHandle = (sessionId: string): ProxyAnalytics => ({
+	enabled: false,
+	sessionId,
+	flush: async () => {},
+	uninstall: () => {},
+	track: (data) => data,
+})
+
+/**
+ * Starts tracking. Only responses from `apis` (minus `ignore`) are touched;
+ * every other request passes straight through to the native implementation.
+ *
+ * ```ts
+ * const analytics = install({
+ *   apis: 'https://api.shop.com/v2',
+ *   endpoint: 'https://collector.shop.com/collect',
+ * })
+ * ```
+ */
+export function install(options: ProxyAnalyticsOptions): ProxyAnalytics {
+	const registry = globalThis as unknown as Registry
+	const existing = registry[GLOBAL_KEY]
+	if (existing !== undefined) {
+		console.warn(`[${LIBRARY_NAME}] already installed; returning the existing instance.`)
+		return existing
+	}
+
+	const sessionId = randomId()
+	const sampleRate = options.sampleRate ?? 1
+	// Validate the fence even for unsampled sessions so misconfiguration is loud.
+	const fence = createFence({
+		apis: options.apis,
+		ignore: options.ignore,
+		baseUrl: options.baseUrl,
+		endpointKey: options.endpointKey,
+		alwaysExclude: options.endpoint !== undefined ? [options.endpoint] : [],
+	})
+	if (!(Math.random() < sampleRate)) return disabledHandle(sessionId)
+
+	const debug = options.debug === true
+	const report: ReportError = (error, phase) => {
+		if (options.onError !== undefined) {
+			try {
+				options.onError(error, phase)
+			} catch {
+				// never let a reporter break the app
+			}
+		} else if (debug) {
+			console.warn(`[${LIBRARY_NAME}] ${phase} error`, error)
+		}
+	}
+
+	const pathConfig: PathConfig = {
+		dynamicKeys: options.paths?.dynamicKeys ?? DEFAULT_DYNAMIC_KEYS,
+		maxKeysPerObject: options.paths?.maxKeysPerObject ?? DEFAULT_MAX_KEYS_PER_OBJECT,
+		maxDepth: options.paths?.maxDepth ?? DEFAULT_MAX_DEPTH,
+	}
+	const maxArrayItems = options.inventory?.maxArrayItems ?? DEFAULT_INVENTORY_MAX_ARRAY_ITEMS
+	const intercept = {
+		fetch: options.intercept?.fetch ?? true,
+		xhr: options.intercept?.xhr ?? true,
+		jsonParse: options.intercept?.jsonParse ?? true,
+		cloneSafety: options.intercept?.cloneSafety ?? true,
+	}
+
+	const plugins = createPluginRunner(options.plugins ?? [], report)
+	const table = createPathTable(pathConfig)
+	const tracker = createTracker(
+		table,
+		plugins.hasFirstReadHooks
+			? (stats, node, kind) => plugins.onFirstRead({ endpoint: stats.key, path: node.path, kind })
+			: undefined,
+	)
+
+	const mainInventory = createMainInventory(pathConfig, maxArrayItems, rawOf)
+	const workerOption = options.worker ?? true
+	const inventory: Inventory =
+		workerOption === false
+			? mainInventory
+			: (createWorkerInventory(workerOption, pathConfig, maxArrayItems, mainInventory, (error) =>
+					report(error, 'worker'),
+				) ?? mainInventory)
+
+	const engine = createEngine({
+		fence,
+		plugins,
+		report,
+		tracker,
+		inventory,
+		inventorySampleRate: options.inventory?.sampleRate ?? 1,
+		trackErrors: options.trackErrors ?? false,
+		parseTtl: DEFAULT_PARSE_TTL,
+		expectParses: intercept.jsonParse,
+	})
+
+	// Capture the real fetch before patching so our own sends are never intercepted.
+	const nativeFetch =
+		typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined
+	const restores: Array<() => void> = []
+	if (intercept.fetch) restores.push(patchFetch(engine).restore)
+	if (intercept.xhr) restores.push(patchXhr(engine))
+	if (intercept.jsonParse) restores.push(patchJsonParse(engine))
+	if (intercept.cloneSafety) restores.push(patchCloneSafety())
+
+	const send =
+		options.endpoint !== undefined ? createSender(options.endpoint, nativeFetch) : undefined
+
+	let flushing: Promise<void> | undefined
+	const flushNow = async (unload: boolean): Promise<void> => {
+		const reads = takeReads(engine.stats.values(), table)
+		const inv = unload ? inventory.drainSync() : await inventory.drain()
+		let batch: Batch | undefined = buildBatch(sessionId, sampleRate, reads, inv)
+		if (batch === undefined) return
+		batch = plugins.onBatch(batch)
+		if (batch === undefined || send === undefined) return
+		try {
+			await send(batch, { unload })
+		} catch (error) {
+			report(error, 'flush')
+		}
+	}
+	const flush = (): Promise<void> => {
+		// Serialise flushes so counters are never sent twice.
+		const run = (flushing ?? Promise.resolve()).then(() => flushNow(false))
+		flushing = run.finally(() => {
+			if (flushing === run) flushing = undefined
+		})
+		return run
+	}
+
+	const interval = setInterval(() => {
+		void flush()
+	}, options.flushInterval ?? DEFAULT_FLUSH_INTERVAL)
+	;(interval as unknown as { unref?: () => void }).unref?.()
+
+	const doc = (globalThis as { document?: Document }).document
+	const win = (globalThis as { addEventListener?: Window['addEventListener'] }).addEventListener
+		? (globalThis as unknown as Window)
+		: undefined
+	const onHidden = () => {
+		if (doc?.visibilityState === 'hidden') void flushNow(true)
+	}
+	const onPageHide = () => {
+		void flushNow(true)
+	}
+	doc?.addEventListener('visibilitychange', onHidden)
+	win?.addEventListener('pagehide', onPageHide)
+
+	const manualTrack = <T>(data: T, opts: { endpoint: string }): T => {
+		const event: ResponseEvent = {
+			transport: 'manual',
+			url: undefined,
+			method: 'MANUAL',
+			endpoint: opts.endpoint,
+			status: 200,
+			header: () => null,
+		}
+		return engine.track(data, event, undefined) as T
+	}
+
+	const api: PluginApi = { sessionId, flush, track: manualTrack, unwrap }
+
+	let installed = true
+	const handle: ProxyAnalytics = {
+		enabled: true,
+		sessionId,
+		flush,
+		track: manualTrack,
+		uninstall() {
+			if (!installed) return
+			installed = false
+			clearInterval(interval)
+			doc?.removeEventListener('visibilitychange', onHidden)
+			win?.removeEventListener('pagehide', onPageHide)
+			for (const restore of restores.splice(0).reverse()) restore()
+			plugins.teardown()
+			engine.dispose()
+			if (registry[GLOBAL_KEY] === handle) registry[GLOBAL_KEY] = undefined
+		},
+	}
+	registry[GLOBAL_KEY] = handle
+	plugins.setup(api)
+	if (debug) console.info(`[${LIBRARY_NAME}] installed`, { sessionId })
+	return handle
+}
