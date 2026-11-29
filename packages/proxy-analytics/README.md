@@ -151,10 +151,63 @@ Verified by the integration tests in this repo:
 | Immer `produce`                                                  | yes     | frozen results stay tracked                                                   |
 | Zustand                                                          | yes     | stores references; reads tracked                                              |
 | Valtio                                                           | yes     | initial copy → bulk; later reads → direct                                     |
-| `structuredClone`, `postMessage`, IndexedDB, `history.pushState` | safe    | proxies are unwrapped automatically (they'd otherwise throw `DataCloneError`) |
+| `structuredClone`, `postMessage`, IndexedDB, `history.pushState` | safe    | unwrapped automatically and recorded as bulk (they'd otherwise throw `DataCloneError`) |
+| Responses re-wrapped by frameworks (Next.js fetch dedupe)        | yes     | matched by URL through a `Response.prototype` hook                            |
+| `supabase-js` / `postgrest-js`, server or browser                | yes     | use `postgrestEndpointKey`                                                    |
+| Next.js server components, server actions, route handlers        | yes     | see [Server-side](#server-side-nodejs-nextjs-supabase)                        |
 
-Node.js works too (`fetch` and `JSON.parse`), which is handy for testing.
 Pass `baseUrl` when using relative `apis` outside a browser.
+
+## Server-side (Node.js, Next.js, Supabase)
+
+The same tracker runs on the server, where it sees what server code fetches
+and reads. That's where the waste is in apps built on React Server Components
+and server actions: `select('*')` from the database, a handful of columns
+used.
+
+```ts
+// instrumentation.ts (Next.js)
+export async function register() {
+	if (process.env.NEXT_RUNTIME === 'nodejs') {
+		const { install, postgrestEndpointKey } = await import('proxy-analytics')
+		install({
+			apis: `${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1`,
+			endpoint: process.env.PROXY_ANALYTICS_ENDPOINT,
+			endpointKey: postgrestEndpointKey, // GET cases?select=*, one report per query
+			responseSampleRate: 0.1, // per response; sampleRate is per process on a server
+		})
+	}
+}
+```
+
+On serverless hosts the process can be frozen right after the response, so
+flush where the platform keeps the function alive. `flush()` works from any
+module (instrumentation and route code are separate bundles):
+
+```ts
+import { after } from 'next/server'
+import { flush } from 'proxy-analytics'
+
+export default async function Page() {
+	after(flush)
+	// ...
+}
+```
+
+Long-running servers can rely on the regular `flushInterval`.
+
+What the report means on a server:
+
+- Columns your server code reads are **direct**.
+- Objects passed to client components are serialized by React, so every
+  field in them is **bulk only**. That's a finding in itself: those fields
+  are shipped to the browser. Pass narrower objects to see exactly what the
+  server uses.
+- A field that is **never read** can be dropped from the `select(...)` for
+  that query.
+
+Edge runtime routes aren't covered (instrumentation runs per runtime; the
+example only installs in Node).
 
 ## Options
 
@@ -163,7 +216,8 @@ install({
 	apis, // required: UrlMatcher | UrlMatcher[]
 	ignore, // UrlMatcher | UrlMatcher[]
 	endpoint, // collector URL; omit to only feed plugins
-	sampleRate: 1, // fraction of page sessions tracked
+	sampleRate: 1, // fraction of page sessions (processes, on a server) tracked
+	responseSampleRate: 1, // fraction of fenced responses tracked, decided per response
 	flushInterval: 10000, // ms
 	endpointKey, // ({ method, url }) => string
 	trackErrors: false, // also track non-2xx JSON responses
@@ -189,9 +243,11 @@ analytics.track(data, { endpoint: 'WS prices' }) // manual tracking
 analytics.uninstall()        // restore every patched global
 ```
 
-Other exports: `unwrap(value)` returns raw data with no proxies and no
-recorded reads; `isTracked(value)`; `definePlugin(plugin)`;
-`defaultEndpointKey`; `DEFAULT_DYNAMIC_KEYS`.
+Other exports: `flush()` sends pending counts from whichever instance is
+installed (for server code that can't reach the handle); `unwrap(value)`
+returns raw data with no proxies and no recorded reads; `isTracked(value)`;
+`definePlugin(plugin)`; `defaultEndpointKey`; `postgrestEndpointKey`;
+`DEFAULT_DYNAMIC_KEYS`.
 
 ### Strict Content-Security-Policy
 

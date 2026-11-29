@@ -36,6 +36,15 @@ export interface Engine {
 	/** Used by the JSON.parse hook. */
 	takeExpected(text: string): ResponseEvent | undefined
 	hasExpected(): boolean
+	/**
+	 * Remember a fenced fetch response by URL. Frameworks that re-wrap responses
+	 * (Next.js dedupes server fetches by teeing the body into a new Response)
+	 * bypass instance instrumentation; the Response.prototype hook finds the
+	 * request's event here, so method and endpoint stay right.
+	 */
+	expectResponse(url: string, event: ResponseEvent | null): void
+	/** The registered event, `null` if the request was declined (veto, sampling), undefined if unknown. */
+	takeResponse(url: string): ResponseEvent | null | undefined
 	dispose(): void
 }
 
@@ -47,6 +56,8 @@ export interface EngineConfig {
 	readonly inventory: Inventory
 	readonly inventorySampleRate: number
 	readonly trackErrors: boolean
+	/** Fraction of fenced responses to track (decided per response). */
+	readonly responseSampleRate: number
 	readonly parseTtl: number
 	/** False when the JSON.parse hook isn't installed; expectParse is then a no-op. */
 	readonly expectParses: boolean
@@ -58,8 +69,42 @@ export function createEngine(config: EngineConfig): Engine {
 	const { plugins, report, tracker, inventory } = config
 	const nativeParse = JSON.parse
 	const stats = new Map<string, EndpointStats>()
-	const expected = new Map<string, ResponseEvent[]>()
 	const timers = new Set<ReturnType<typeof setTimeout>>()
+
+	/** Short-lived key → events lists, each entry dropped after `parseTtl`. */
+	const expectations = <T>() => {
+		const map = new Map<string, T[]>()
+		return {
+			map,
+			add(key: string, event: T) {
+				let list = map.get(key)
+				if (list === undefined) {
+					list = []
+					map.set(key, list)
+				}
+				list.push(event)
+				const timer = setTimeout(() => {
+					timers.delete(timer)
+					const current = map.get(key)
+					if (current === undefined) return
+					const i = current.indexOf(event)
+					if (i !== -1) current.splice(i, 1)
+					if (current.length === 0) map.delete(key)
+				}, config.parseTtl)
+				;(timer as unknown as { unref?: () => void }).unref?.()
+				timers.add(timer)
+			},
+			take(key: string): T | undefined {
+				const list = map.get(key)
+				if (list === undefined) return undefined
+				const event = list.shift()
+				if (list.length === 0) map.delete(key)
+				return event
+			},
+		}
+	}
+	const expected = expectations<ResponseEvent>()
+	const responses = expectations<ResponseEvent | null>()
 
 	const statsFor = (key: string): EndpointStats => {
 		let s = stats.get(key)
@@ -109,6 +154,7 @@ export function createEngine(config: EngineConfig): Engine {
 		},
 
 		accepts(event) {
+			if (config.responseSampleRate < 1 && !(Math.random() < config.responseSampleRate)) return false
 			if (!config.trackErrors && (event.status < 200 || event.status >= 300)) return false
 			const type = event.header('content-type')
 			if (type === null || !JSON_TYPE.test(type)) return false
@@ -128,40 +174,30 @@ export function createEngine(config: EngineConfig): Engine {
 
 		expectParse(text, event) {
 			if (!config.expectParses || text.length === 0) return
-			let list = expected.get(text)
-			if (list === undefined) {
-				list = []
-				expected.set(text, list)
-			}
-			list.push(event)
-			const timer = setTimeout(() => {
-				timers.delete(timer)
-				const current = expected.get(text)
-				if (current === undefined) return
-				const i = current.indexOf(event)
-				if (i !== -1) current.splice(i, 1)
-				if (current.length === 0) expected.delete(text)
-			}, config.parseTtl)
-			;(timer as unknown as { unref?: () => void }).unref?.()
-			timers.add(timer)
+			expected.add(text, event)
 		},
 
 		takeExpected(text) {
-			const list = expected.get(text)
-			if (list === undefined) return undefined
-			const event = list.shift()
-			if (list.length === 0) expected.delete(text)
-			return event
+			return expected.take(text)
 		},
 
 		hasExpected() {
-			return expected.size > 0
+			return expected.map.size > 0
+		},
+
+		expectResponse(url, event) {
+			if (url !== '') responses.add(url, event)
+		},
+
+		takeResponse(url) {
+			return responses.take(url)
 		},
 
 		dispose() {
 			for (const t of timers) clearTimeout(t)
 			timers.clear()
-			expected.clear()
+			expected.map.clear()
+			responses.map.clear()
 			inventory.dispose()
 		},
 	}

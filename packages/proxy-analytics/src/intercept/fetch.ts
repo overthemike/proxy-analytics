@@ -24,6 +24,14 @@ const requestInfo = (
  * their Response is returned untouched. Fenced JSON responses get instance-level
  * json/text/clone methods; nothing about the request is changed unless a plugin
  * asks to set a header.
+ *
+ * Some frameworks re-wrap responses before the app reads them (Next.js dedupes
+ * server fetches by teeing the body into a new Response), which bypasses the
+ * instance methods. For those, Response.prototype.json/text are hooked too:
+ * a Response whose `url` is fenced is tracked with the event its request
+ * registered (or a GET event if none did). Responses that were instrumented
+ * never reach the prototype (their own methods shadow it), and every other
+ * Response costs one string check.
  */
 export function patchFetch(engine: Engine): {
 	restore: () => void
@@ -34,9 +42,13 @@ export function patchFetch(engine: Engine): {
 	if (typeof original !== 'function' || typeof Response === 'undefined') {
 		return { restore: noop, original }
 	}
-	const nativeText = Response.prototype.text
-	const nativeClone = Response.prototype.clone
+	const proto = Response.prototype
+	const nativeText = proto.text
+	const nativeJson = proto.json
+	const nativeClone = proto.clone
 	let active = true
+	/** Fenced responses the wrapper declined (plugin veto, sampling, content type): never re-decided. */
+	const declined = new WeakSet<Response>()
 
 	const instrument = (resp: Response, event: ResponseEvent): void => {
 		const read = (): Promise<string> =>
@@ -75,7 +87,13 @@ export function patchFetch(engine: Engine): {
 		try {
 			if (!active || !(resp instanceof Response)) return resp
 			const event = engine.event('fetch', route, resp.status, (name) => resp.headers.get(name))
-			if (engine.accepts(event)) instrument(resp, event)
+			if (engine.accepts(event)) {
+				instrument(resp, event)
+				engine.expectResponse(resp.url, event)
+			} else {
+				declined.add(resp)
+				engine.expectResponse(resp.url, null)
+			}
 		} catch (error) {
 			engine.report(error, 'response')
 		}
@@ -107,13 +125,53 @@ export function patchFetch(engine: Engine): {
 		)
 	}
 
+	/** Event for a Response that reached the prototype hook, or undefined to pass it through. */
+	const eventFor = (resp: Response): ResponseEvent | undefined => {
+		if (!active || declined.has(resp)) return undefined
+		try {
+			const url = resp.url
+			if (typeof url !== 'string' || url === '') return undefined // constructed, not fetched
+			const known = engine.takeResponse(url)
+			if (known === null) return undefined
+			if (known !== undefined) return known
+			const route = engine.fence(url, 'GET')
+			if (route === undefined) return undefined
+			const event = engine.event('fetch', route, resp.status, (name) => resp.headers.get(name))
+			return engine.accepts(event) ? event : undefined
+		} catch (error) {
+			engine.report(error, 'response')
+			return undefined
+		}
+	}
+
+	const protoJson = function json(this: Response): Promise<unknown> {
+		const event = eventFor(this)
+		if (event === undefined) return nativeJson.call(this)
+		return nativeText
+			.call(this)
+			.then((text) => engine.parseAndTrack(engine.transformBody(text, event), event))
+	}
+	const protoText = function text(this: Response): Promise<string> {
+		const event = eventFor(this)
+		if (event === undefined) return nativeText.call(this)
+		return nativeText.call(this).then((text) => {
+			const body = engine.transformBody(text, event)
+			engine.expectParse(body, event)
+			return body
+		})
+	}
+
 	g.fetch = wrapped as typeof fetch
+	proto.json = protoJson
+	proto.text = protoText
 
 	return {
 		original,
 		restore() {
 			active = false
 			if (g.fetch === (wrapped as typeof fetch)) g.fetch = original
+			if (proto.json === protoJson) proto.json = nativeJson
+			if (proto.text === protoText) proto.text = nativeText
 		},
 	}
 }

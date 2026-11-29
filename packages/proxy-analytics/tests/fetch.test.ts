@@ -200,3 +200,62 @@ describe('plugin lifecycle', () => {
 		expect(errors).toHaveLength(1)
 	})
 })
+
+describe('responses re-wrapped by frameworks', () => {
+	// Next.js dedupes server fetches by teeing the body into new Response objects
+	// (clone-response.js), so instance-level instrumentation never runs.
+	const rewrap = (original: Response): Response => {
+		const [a] = original.body!.tee()
+		const copy = new Response(a, { status: original.status, headers: original.headers })
+		Object.defineProperty(copy, 'url', { value: original.url, configurable: true, enumerable: true })
+		return copy
+	}
+
+	it('tracks a fenced response whose body was teed into a new Response', async () => {
+		h = setup({ apis: `${server.origin}/api`, baseUrl: server.origin })
+		const res = rewrap(await fetch(`${server.origin}/api/products/5`, { method: 'POST' }))
+		const data = (await res.json()) as { name: string }
+		void data.name
+		const r = await h.report()
+		expect(r['POST /api/products/:id']?.paths.name).toMatchObject({ direct: 1 })
+	})
+
+	it('tracks text() + JSON.parse on a re-wrapped response (supabase-js / postgrest-js)', async () => {
+		h = setup({ apis: `${server.origin}/api`, baseUrl: server.origin })
+		const res = rewrap(await fetch(`${server.origin}/api/products/5`))
+		const data = JSON.parse(await res.text()) as { slug: string }
+		void data.slug
+		const r = await h.report()
+		expect(r['GET /api/products/:id']?.paths.slug).toMatchObject({ direct: 1 })
+	})
+
+	it('leaves constructed and unfenced responses alone', async () => {
+		h = setup({ apis: `${server.origin}/api`, baseUrl: server.origin })
+		const made = await new Response('{"a":1}', { headers: { 'content-type': 'application/json' } }).json()
+		expect(isTracked(made)).toBe(false)
+		const other = rewrap(await fetch(`${server.origin}/other/thing`))
+		expect(isTracked(await other.json())).toBe(false)
+	})
+
+	it('restores Response.prototype on uninstall', async () => {
+		const nativeJson = Response.prototype.json
+		const nativeText = Response.prototype.text
+		h = setup({ apis: `${server.origin}/api`, baseUrl: server.origin })
+		expect(Response.prototype.json).not.toBe(nativeJson)
+		h.uninstall()
+		expect(Response.prototype.json).toBe(nativeJson)
+		expect(Response.prototype.text).toBe(nativeText)
+	})
+})
+
+describe('sampling and vetoes with re-wrapped responses', () => {
+	it('never re-rolls sampling for a response the wrapper declined', async () => {
+		h = setup({ apis: `${server.origin}/api`, baseUrl: server.origin, responseSampleRate: 0 })
+		const res = await fetch(`${server.origin}/api/products/5`)
+		const [a] = res.body!.tee()
+		const copy = new Response(a, { status: res.status, headers: res.headers })
+		Object.defineProperty(copy, 'url', { value: res.url })
+		expect(isTracked(await copy.json())).toBe(false)
+		expect(await h.report()).toEqual({})
+	})
+})

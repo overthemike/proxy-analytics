@@ -30,6 +30,13 @@ export interface ProxyAnalyticsOptions {
 	endpoint?: string
 	/** Fraction of page sessions to track, decided once at install. Unsampled sessions patch nothing. Default `1`. */
 	sampleRate?: number
+	/**
+	 * Fraction of fenced responses to track, decided per response. Default `1`.
+	 * On a server one process serves every user, so `sampleRate` (per process)
+	 * is all-or-nothing there: use this instead. Unsampled responses are left
+	 * completely untouched.
+	 */
+	responseSampleRate?: number
 	/** How often to flush counts, in ms. Default `10000`. */
 	flushInterval?: number
 	/**

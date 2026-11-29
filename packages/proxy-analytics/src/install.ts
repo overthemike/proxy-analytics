@@ -44,6 +44,19 @@ const disabledHandle = (sessionId: string): ProxyAnalytics => ({
 })
 
 /**
+ * Sends pending counts from the installed instance, if any. Works from any
+ * module in the process, which matters on servers: Next.js loads
+ * `instrumentation.ts` and route code as separate bundles, so the handle that
+ * `install()` returned isn't reachable from a route. Call it where the platform
+ * keeps the function alive after the response (`after(flush)` in Next.js,
+ * `ctx.waitUntil(flush())` on edge-style hosts).
+ */
+export function flush(): Promise<void> {
+	const instance = (globalThis as unknown as Registry)[GLOBAL_KEY]
+	return instance !== undefined ? instance.flush() : Promise.resolve()
+}
+
+/**
  * Starts tracking. Only responses from `apis` (minus `ignore`) are touched;
  * every other request passes straight through to the native implementation.
  *
@@ -64,6 +77,10 @@ export function install(options: ProxyAnalyticsOptions): ProxyAnalytics {
 
 	const sessionId = randomId()
 	const sampleRate = options.sampleRate ?? 1
+	const responseSampleRate = options.responseSampleRate ?? 1
+	if (!(responseSampleRate >= 0 && responseSampleRate <= 1)) {
+		throw new Error(`[${LIBRARY_NAME}] responseSampleRate must be between 0 and 1.`)
+	}
 	// Validate the fence even for unsampled sessions so misconfiguration is loud.
 	const fence = createFence({
 		apis: options.apis,
@@ -126,6 +143,7 @@ export function install(options: ProxyAnalyticsOptions): ProxyAnalytics {
 		inventory,
 		inventorySampleRate: options.inventory?.sampleRate ?? 1,
 		trackErrors: options.trackErrors ?? false,
+		responseSampleRate,
 		parseTtl: DEFAULT_PARSE_TTL,
 		expectParses: intercept.jsonParse,
 	})
@@ -146,7 +164,8 @@ export function install(options: ProxyAnalyticsOptions): ProxyAnalytics {
 	const flushNow = async (unload: boolean): Promise<void> => {
 		const reads = takeReads(engine.stats.values(), table)
 		const inv = unload ? inventory.drainSync() : await inventory.drain()
-		let batch: Batch | undefined = buildBatch(sessionId, sampleRate, reads, inv)
+		// Collectors scale counts by `rate`: both sampling stages apply.
+		let batch: Batch | undefined = buildBatch(sessionId, sampleRate * responseSampleRate, reads, inv)
 		if (batch === undefined) return
 		batch = plugins.onBatch(batch)
 		if (batch === undefined || send === undefined) return
