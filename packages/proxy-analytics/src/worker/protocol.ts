@@ -2,12 +2,11 @@ import type { SerializedPathConfig } from '../tracker/paths'
 
 export type ToWorker =
 	| { t: 'init'; paths: SerializedPathConfig; maxArrayItems: number }
-	| { t: 'body'; e: string; text: string }
-	| { t: 'drain'; id: number }
+	| { t: 'body'; id: number; text: string }
 
-/** Inventory as plain arrays so it structured-clones cheaply. */
-export type WireInventory = Array<
-	[endpoint: string, inventoried: number, present: Array<[string, number]>]
->
-
-export type FromWorker = { t: 'ready' } | { t: 'drained'; id: number; inventory: WireInventory }
+/**
+ * The worker answers every body right away with its paths (`null` if it
+ * couldn't parse it) and keeps no state, so the page always holds everything
+ * processed so far: a synchronous unload flush loses nothing.
+ */
+export type FromWorker = { t: 'ready' } | { t: 'paths'; id: number; paths: string[] | null }

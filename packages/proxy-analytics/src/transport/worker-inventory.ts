@@ -1,11 +1,14 @@
 import { serializePathConfig, type PathConfig } from '../tracker/paths'
 import type { FromWorker, ToWorker } from '../worker/protocol'
 import { WORKER_SOURCE } from '../worker/source.generated'
-import { type Inventory, type InventorySnapshot, mergeInto } from './inventory'
+import { addPaths, type Inventory, type InventorySnapshot, mergeInto } from './inventory'
 
 export type WorkerOption = true | string | URL | (() => Worker)
 
+/** How long a regular flush waits for the worker before inventorying leftovers itself. */
 const DRAIN_TIMEOUT = 2000
+/** Bodies awaiting the worker; past this, new ones go to the main-thread fallback. */
+const MAX_PENDING = 200
 
 function startWorker(option: WorkerOption): Worker {
 	if (typeof option === 'function') return option()
@@ -23,9 +26,16 @@ function startWorker(option: WorkerOption): Worker {
 }
 
 /**
- * Inventory that parses response text in a web worker. Bodies without text
- * (browser-parsed `responseType: 'json'`) and anything offered after the
- * worker fails go to `fallback`. Returns `undefined` if workers are unavailable.
+ * Inventory that parses response text in a web worker. The worker answers each
+ * body with its paths as soon as it's done, and those are kept here, so the
+ * page always has everything processed so far. Bodies still in the worker keep
+ * a reference to their parsed data: if the page unloads (a synchronous flush
+ * that can't wait) or the worker is slow or dies, they're inventoried on the
+ * main thread instead. Nothing is lost and nothing is counted twice.
+ *
+ * Bodies without text (browser-parsed `responseType: 'json'`) and everything
+ * after a worker failure go to `fallback`. Returns `undefined` if workers are
+ * unavailable.
  */
 export function createWorkerInventory(
 	option: WorkerOption,
@@ -45,16 +55,27 @@ export function createWorkerInventory(
 
 	let failed = false
 	let nextId = 1
-	const pending = new Map<number, (snapshot: InventorySnapshot) => void>()
+	let done: InventorySnapshot = new Map()
+	const pending = new Map<number, { endpoint: string; data: unknown }>()
+	let idle: Array<() => void> = []
 
-	const post = (message: ToWorker) => worker.postMessage(message)
+	const wake = () => {
+		const waiting = idle
+		idle = []
+		for (const resolve of waiting) resolve()
+	}
+	/** Hands every body still in the worker to the main-thread fallback. */
+	const takeOver = () => {
+		for (const { endpoint, data } of pending.values()) fallback.offer(endpoint, undefined, data)
+		pending.clear()
+		wake()
+	}
 
 	const fail = (error: unknown) => {
 		if (failed) return
 		failed = true
 		onFailure(error)
-		for (const resolve of pending.values()) resolve(new Map())
-		pending.clear()
+		takeOver()
 		try {
 			worker.terminate()
 		} catch {
@@ -68,63 +89,65 @@ export function createWorkerInventory(
 	})
 	worker.addEventListener('message', (event: MessageEvent<FromWorker>) => {
 		const msg = event.data
-		if (msg.t !== 'drained') return
-		const resolve = pending.get(msg.id)
-		if (resolve === undefined) return
+		if (msg.t !== 'paths') return
+		const item = pending.get(msg.id)
+		if (item === undefined) return // already taken over (unload, timeout): don't count twice
 		pending.delete(msg.id)
-		const snapshot: InventorySnapshot = new Map()
-		for (const [endpoint, inventoried, present] of msg.inventory) {
-			snapshot.set(endpoint, { inventoried, present: new Map(present) })
-		}
-		resolve(snapshot)
+		if (msg.paths !== null) addPaths(done, item.endpoint, msg.paths)
+		if (pending.size === 0) wake()
 	})
 
 	try {
-		post({ t: 'init', paths: serializePathConfig(config), maxArrayItems })
+		worker.postMessage({
+			t: 'init',
+			paths: serializePathConfig(config),
+			maxArrayItems,
+		} satisfies ToWorker)
 	} catch (error) {
 		fail(error)
 		return undefined
 	}
 
+	const take = (rest: InventorySnapshot): InventorySnapshot => {
+		const out = mergeInto(done, rest)
+		done = new Map()
+		return out
+	}
+
 	return {
 		offer(endpoint, text, data) {
-			if (failed || text === undefined) {
+			if (failed || text === undefined || pending.size >= MAX_PENDING) {
 				fallback.offer(endpoint, text, data)
 				return
 			}
+			const id = nextId++
+			pending.set(id, { endpoint, data })
 			try {
-				post({ t: 'body', e: endpoint, text })
+				worker.postMessage({ t: 'body', id, text } satisfies ToWorker)
 			} catch (error) {
-				fail(error)
-				fallback.offer(endpoint, text, data)
+				fail(error) // takes this body over too
 			}
 		},
 		async drain() {
-			const local = await fallback.drain()
-			if (failed) return local
-			const id = nextId++
-			const remote = await new Promise<InventorySnapshot>((resolve) => {
-				pending.set(id, resolve)
-				const timer = setTimeout(() => {
-					if (pending.delete(id)) resolve(new Map())
-				}, DRAIN_TIMEOUT) as unknown as { unref?: () => void }
-				timer.unref?.()
-				try {
-					post({ t: 'drain', id })
-				} catch (error) {
-					fail(error)
-				}
-			})
-			return mergeInto(local, remote)
+			if (pending.size > 0) {
+				await new Promise<void>((resolve) => {
+					idle.push(resolve)
+					const timer = setTimeout(resolve, DRAIN_TIMEOUT) as unknown as { unref?: () => void }
+					timer.unref?.()
+				})
+				takeOver() // whatever the worker didn't answer in time
+			}
+			return take(await fallback.drain())
 		},
 		drainSync() {
-			// Worker results can't be awaited during unload; they ride along on the next flush.
-			return fallback.drainSync()
+			takeOver()
+			return take(fallback.drainSync())
 		},
 		dispose() {
 			fallback.dispose()
-			for (const resolve of pending.values()) resolve(new Map())
 			pending.clear()
+			done = new Map()
+			wake()
 			try {
 				worker.terminate()
 			} catch {
