@@ -16,6 +16,7 @@ import { patchXhr } from './intercept/xhr'
 import { createPluginRunner, type ReportError } from './plugins'
 import { createPathTable, DEFAULT_DYNAMIC_KEYS, type PathConfig } from './tracker/paths'
 import { createTracker, rawOf, unwrap } from './tracker/proxy'
+import { isBareKey, redactKeys } from './redact'
 import { buildBatch, createSender, takeReads } from './transport/batch'
 import { createMainInventory, type Inventory } from './transport/inventory'
 import { createWorkerInventory } from './transport/worker-inventory'
@@ -56,6 +57,28 @@ export function flush(): Promise<void> {
 	return instance !== undefined ? instance.flush() : Promise.resolve()
 }
 
+/** `endpoint` must resolve to an http(s) URL; a bare key is the usual mistake. */
+function checkEndpoint(endpoint: string, baseUrl: string | undefined): void {
+	const example = '"https://app.example.com/api/collect?key=pa_pub_…"'
+	if (isBareKey(endpoint)) {
+		throw new Error(
+			`[${LIBRARY_NAME}] endpoint must be a URL, e.g. ${example}; got ${redactKeys(endpoint)}, which looks like a key. Pass the full ingest URL with the key as ?key=….`,
+		)
+	}
+	const base = baseUrl ?? (globalThis as { location?: { href?: string } }).location?.href
+	let url: URL | undefined
+	try {
+		url = new URL(endpoint, base)
+	} catch {
+		url = undefined
+	}
+	if (url === undefined || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+		throw new Error(
+			`[${LIBRARY_NAME}] endpoint must be a URL, e.g. ${example}; got ${redactKeys(JSON.stringify(endpoint))}${base === undefined ? ' (relative URLs need a page or `baseUrl`)' : ''}.`,
+		)
+	}
+}
+
 /**
  * Starts tracking. Only responses from `apis` (minus `ignore`) are touched;
  * every other request passes straight through to the native implementation.
@@ -81,7 +104,8 @@ export function install(options: ProxyAnalyticsOptions): ProxyAnalytics {
 	if (!(responseSampleRate >= 0 && responseSampleRate <= 1)) {
 		throw new Error(`[${LIBRARY_NAME}] responseSampleRate must be between 0 and 1.`)
 	}
-	// Validate the fence even for unsampled sessions so misconfiguration is loud.
+	// Validate options even for unsampled sessions so misconfiguration is loud.
+	if (options.endpoint !== undefined) checkEndpoint(options.endpoint, options.baseUrl)
 	const fence = createFence({
 		apis: options.apis,
 		ignore: options.ignore,

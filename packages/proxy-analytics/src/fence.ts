@@ -1,3 +1,4 @@
+import { redactKeys } from './redact'
 import type { UrlMatcher } from './types'
 
 export interface Route {
@@ -41,7 +42,7 @@ function compile(matcher: UrlMatcher, base: string | undefined): CompiledMatcher
 		root = new URL(spec.replaceAll('*', '__pa_star__'), base)
 	} catch {
 		throw new Error(
-			`[proxy-analytics] could not resolve URL pattern ${JSON.stringify(matcher)}; use an absolute URL or pass \`baseUrl\`.`,
+			`[proxy-analytics] could not resolve URL pattern ${redactKeys(JSON.stringify(matcher))}; use an absolute URL or pass \`baseUrl\`.`,
 		)
 	}
 	const origin = root.origin
