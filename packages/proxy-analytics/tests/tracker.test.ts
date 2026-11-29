@@ -193,3 +193,56 @@ describe('tracker', () => {
 		expect(nested.m.get(1)).toBe(2)
 	})
 })
+
+describe('copies the tracker cannot see through', () => {
+	// Reads made on a copy are invisible. These flows must land in "bulk"
+	// (review), never in "never read", or the report would suggest removing
+	// fields the app uses.
+
+	it('records structuredClone as a bulk read of the cloned subtree', async () => {
+		start()
+		const data = h.analytics.track(productList(1), { endpoint: E })
+		const copy = structuredClone({ item: data.items[0] })
+		void copy.item!.name // invisible to us
+		await tick()
+		const r = (await h.report())[E]!
+		expect(r.paths['items[*].name']).toMatchObject({ any: 1, bulk: 1, direct: 0 })
+		expect(r.paths['items[*].vendor.internalCode']).toMatchObject({ any: 1, bulk: 1 })
+		expect(r.paths.total?.any ?? 0).toBe(0) // outside the cloned subtree
+	})
+
+	it('does not count a bare key listing as a read', async () => {
+		start()
+		const data = h.analytics.track(productList(1), { endpoint: E })
+		void Object.keys(data.items[0]!).length
+		await tick()
+		const r = (await h.report())[E]!
+		expect(r.paths['items[*].name']?.any ?? 0).toBe(0)
+	})
+
+	it('treats rest destructuring as targeted reads plus a bulk copy of the rest', async () => {
+		start()
+		const data = h.analytics.track(productList(1), { endpoint: E })
+		const { name, slug, ...rest } = data.items[0]!
+		void name
+		void slug
+		void rest
+		await tick()
+		const r = (await h.report())[E]!
+		expect(r.paths['items[*].name']).toMatchObject({ direct: 1, bulk: 0 })
+		expect(r.paths['items[*].slug']).toMatchObject({ direct: 1, bulk: 0 })
+		expect(r.paths['items[*].price']).toMatchObject({ bulk: 1, direct: 0 })
+		expect(r.paths['items[*].vendor']).toMatchObject({ bulk: 1, direct: 0 })
+	})
+
+	it('still treats Object.keys plus a few targeted reads as direct', async () => {
+		start()
+		const data = h.analytics.track(productList(1), { endpoint: E })
+		const item = data.items[0]!
+		if (Object.keys(item).includes('name')) void item.name
+		await tick()
+		const r = (await h.report())[E]!
+		expect(r.paths['items[*].name']).toMatchObject({ direct: 1, bulk: 0 })
+		expect(r.paths['items[*].slug']?.any ?? 0).toBe(0)
+	})
+})

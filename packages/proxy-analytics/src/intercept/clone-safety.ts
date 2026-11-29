@@ -1,11 +1,12 @@
-import { unwrap } from '../tracker/proxy'
+import { unwrapForCopy } from '../tracker/proxy'
 
 type AnyFn = (this: unknown, ...args: unknown[]) => unknown
 
 /**
  * Proxies can't be structured-cloned (DataCloneError). These APIs clone their
- * argument, so we hand them the raw data instead. `unwrap` shares untouched
- * subtrees and is a no-op until the first proxy exists.
+ * argument, so we hand them the raw data instead, and record what was cloned as
+ * a bulk read (reads on the clone are invisible to us). Untouched subtrees are
+ * shared, and this is a no-op until the first proxy exists.
  */
 const TARGETS: ReadonlyArray<{ owner: string; method: string; arg: number; ownOnly?: boolean }> = [
 	{ owner: 'globalThis', method: 'structuredClone', arg: 0 },
@@ -38,7 +39,7 @@ export function patchCloneSafety(): () => void {
 		if (typeof original !== 'function') continue
 		const fn = original as AnyFn
 		const patched = function (this: unknown, ...args: unknown[]): unknown {
-			if (args.length > t.arg) args[t.arg] = unwrap(args[t.arg])
+			if (args.length > t.arg) args[t.arg] = unwrapForCopy(args[t.arg])
 			return Reflect.apply(fn, this, args)
 		}
 		Object.defineProperty(patched, 'name', { value: t.method })

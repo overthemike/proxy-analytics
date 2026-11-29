@@ -300,7 +300,7 @@ How it stays cheap:
 - **Copied primitives aren't followed.** Reads after a value is copied out of the response aren't attributed. Copying usually implies use, and the copy itself is recorded.
 - **Same-task ambiguity.** A targeted read in the same synchronous task as a full walk of the same object (e.g. inside an Immer recipe that copies that object) can be folded into the bulk walk.
 - **Untracked body paths.** `Response#body` streams, `arrayBuffer()` and `blob()` aren't tracked. Neither are WebSocket messages, unless you use `track()`.
-- **Descriptor-based copies.** Code that copies via raw property descriptors (`Object.getOwnPropertyDescriptors`) gets untracked children.
+- **Descriptor-based copies.** Code that copies via raw property descriptors (`Object.getOwnPropertyDescriptors` + `defineProperties`) gets untracked children and records nothing, so a field read only through such a copy can show as never read. Structured clones (`structuredClone`, `postMessage`, IndexedDB writes, history state) are recorded as bulk reads of everything cloned.
 - **Inventory caps.** Inventory walks at most `maxArrayItems` elements per array, and objects with more than `maxKeysPerObject` keys collapse the overflow to `{*}`.
 - **Early-captured `fetch`.** Clients that captured `fetch` before `install()` ran bypass it. Install first.
 - **No other consumers.** Only this frontend's reads are visible. Other consumers of the same API aren't.

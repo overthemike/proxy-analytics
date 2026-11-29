@@ -162,6 +162,28 @@ const countDistinct = (keys: string[]): number => {
 	return distinct
 }
 
+/**
+ * Rest destructuring (`const { a, ...rest } = obj`) reads `a` first, then walks
+ * every other key. True when the keys the walk skipped were all read directly
+ * earlier in this response, so the walk still counts as a full copy.
+ */
+const skippedWereRead = (h: HandlerState, held: string[], missing: number): boolean => {
+	const children = h.node.children
+	if (children === undefined) return false
+	const heldSet = held.length > 32 ? new Set(held) : undefined
+	const bits = h.ctx.bits
+	const keys = Object.keys(h.target)
+	let found = 0
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i]!
+		if (heldSet !== undefined ? heldSet.has(key) : held.includes(key)) continue
+		const node = children.get(key)
+		if (node === undefined || ((bits.get(node.id) ?? 0) & DIRECT) === 0) return false
+		if (++found >= missing) return true
+	}
+	return false
+}
+
 const classify = (h: HandlerState) => {
 	const nodes = h.heldNodes!
 	const keys = h.heldKeys!
@@ -178,7 +200,9 @@ const classify = (h: HandlerState) => {
 	// indices share one path but each is a separate key the walker had to read.
 	const distinct = h.isArray ? Math.min(nodes.length, expected) : countDistinct(keys)
 	const repeats = nodes.length - distinct
-	const full = distinct >= expected
+	const full =
+		distinct >= expected ||
+		(!h.isArray && distinct > 0 && skippedWereRead(h, keys, expected - distinct))
 	const bit = full ? BULK : DIRECT
 	for (let i = 0; i < nodes.length; i++) record(ctx, nodes[i]!, bit)
 	if (!full || repeats === 0 || repeats * 2 >= distinct) return
@@ -443,9 +467,13 @@ const handlerProto: ProxyHandler<object> = {
 	},
 
 	// No getOwnPropertyDescriptor trap on purpose: spread and Object.assign call
-	// it once per key, and forwarding it natively halves their cost. Values are
-	// still wrapped because copies read them through `get`. (Code that copies
-	// raw descriptor values sees untracked children; nothing breaks.)
+	// it once per key, and even a trap that returns immediately roughly doubles
+	// their cost (measured with bench/run.ts). Values are still wrapped because
+	// copies read them through `get`. Known blind spot: descriptor copies
+	// (Object.getOwnPropertyDescriptors + defineProperties) see raw values, so
+	// reads on such a copy are not recorded. A trap can't fix that cheaply
+	// anyway: Object.keys takes every descriptor too, so a descriptor copy and a
+	// bare key listing look identical from here.
 
 	set(target, key, value) {
 		return Reflect.set(target, key, value)
@@ -533,13 +561,27 @@ export function rawOf(value: object): object {
  */
 export function unwrap<T>(value: T): T {
 	if (proxiesCreated === 0 || typeof value !== 'object' || value === null) return value
-	return unwrapDeep(value, new Map()) as T
+	return unwrapDeep(value, new Map(), false) as T
 }
 
-const unwrapDeep = (value: unknown, seen: Map<object, unknown>): unknown => {
+/**
+ * `unwrap` for data about to be copied (structuredClone, postMessage, IndexedDB,
+ * history state). Reads made on the copy are invisible, so every tracked subtree
+ * that goes into it is recorded as a bulk read, the way JSON.stringify is.
+ */
+export function unwrapForCopy<T>(value: T): T {
+	if (proxiesCreated === 0 || typeof value !== 'object' || value === null) return value
+	return unwrapDeep(value, new Map(), true) as T
+}
+
+const unwrapDeep = (value: unknown, seen: Map<object, unknown>, copying: boolean): unknown => {
 	if (typeof value !== 'object' || value === null) return value
 	const meta = safeStateOf(value)
 	const base: object = meta !== undefined ? meta.target : value
+	if (copying && meta !== undefined && meta.serializedMark !== epoch) {
+		walkBulk(meta.ctx, meta.node, value)
+		scheduleEpoch()
+	}
 	if (meta === undefined) {
 		try {
 			if (!isTrackable(base)) return value
@@ -555,7 +597,7 @@ const unwrapDeep = (value: unknown, seen: Map<object, unknown>): unknown => {
 		let copy: unknown[] | undefined
 		for (let i = 0; i < base.length; i++) {
 			const item: unknown = base[i]
-			const next = unwrapDeep(item, seen)
+			const next = unwrapDeep(item, seen, copying)
 			if (next !== item) {
 				copy ??= base.slice()
 				copy[i] = next
@@ -571,7 +613,7 @@ const unwrapDeep = (value: unknown, seen: Map<object, unknown>): unknown => {
 	for (const key in obj) {
 		if (!hasOwn.call(obj, key)) continue
 		const item = obj[key]
-		const next = unwrapDeep(item, seen)
+		const next = unwrapDeep(item, seen, copying)
 		if (next !== item) {
 			copy ??= { ...obj }
 			copy[key] = next
