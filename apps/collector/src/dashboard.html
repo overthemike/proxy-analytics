@@ -81,7 +81,7 @@
 		<div class="muted" id="s-updated"></div>
 	</div>
 	<div class="controls">
-		<label title="Reads during spreads, JSON.stringify, store copies and deep compares. They usually mean the data was passed along, not that a field was displayed."><input type="checkbox" id="bulk-used" checked /> count bulk reads as used</label>
+		<label title="Whether the Read in column counts bulk reads (spreads, JSON.stringify, store copies and deep compares). Bulk-only fields are never counted as unused either way."><input type="checkbox" id="bulk-used" checked /> count bulk reads in "Read in"</label>
 		<label><input type="checkbox" id="auto" checked /> live</label>
 		<button id="reset" type="button">Reset data</button>
 	</div>
@@ -128,7 +128,10 @@
 		return x.length - y.length
 	}
 
+	/** Numerator of the "Read in" column; the checkbox decides whether bulk reads count. */
 	const usedCount = (p) => ($('bulk-used').checked ? p.any : p.direct)
+	/** Never read at all. Bulk-only fields were touched, so they are never counted as unused. */
+	const isUnused = (p) => p.any === 0
 	/** Estimated responses that contained the path (inventory may be sampled). */
 	const denominator = (ep, p) =>
 		ep.inventoried > 0 && p.present > 0 ? (p.present / ep.inventoried) * ep.responses : ep.responses
@@ -141,7 +144,7 @@
 
 	const endpointSummary = (ep) => {
 		const fields = ep.paths.filter((p) => p.present > 0 && isLeafish(ep, p.path))
-		const unused = fields.filter((p) => usedCount(p) === 0)
+		const unused = fields.filter(isUnused)
 		return { fields: fields.length, unused: unused.length }
 	}
 
@@ -193,8 +196,15 @@
 		)
 
 		const seg = el('div', { className: 'seg' })
-		for (const [id, label] of [['all', 'All'], ['unused', 'Never read'], ['bulk', 'Bulk only'], ['used', 'Read']]) {
-			seg.append(el('button', { className: filter === id ? 'on' : '', textContent: label, onclick: () => { filter = id; renderDetail() } }))
+		const filters = [
+			['all', 'All', 'Every field'],
+			['unused', 'Never read', 'Not read at all, not even by a bulk walk'],
+			['bulk', 'Bulk only', 'Only touched by spreads, JSON.stringify, store copies or deep compares'],
+			['used', 'Read', 'Read directly at least once (obj.price)'],
+			['any', 'Read + Bulk', 'Read directly or touched by a bulk walk'],
+		]
+		for (const [id, label, title] of filters) {
+			seg.append(el('button', { className: filter === id ? 'on' : '', textContent: label, title, onclick: () => { filter = id; renderDetail() } }))
 		}
 		const search = el('input', { placeholder: 'Filter fields…', value: query, oninput: (e) => { query = e.target.value; renderRows() } })
 		const expandAll = el('button', { textContent: 'Expand all', onclick: () => { saveCollapsed(ep.key, new Set()); renderRows() } })
@@ -219,7 +229,7 @@
 		/** Summary shown on a collapsed row: how many nested fields there are and how many are never read. */
 		function collapsedHint(ep, rows, path) {
 			const nested = rows.filter((r) => isUnder(path, r.path) && r.present > 0)
-			const unused = nested.filter((r) => usedCount(r) === 0).length
+			const unused = nested.filter(isUnused).length
 			return el('span', { className: 'inside' },
 				`${nested.length} nested`,
 				...(unused > 0 ? [' · ', el('b', { textContent: `${unused} never read` })] : []))
@@ -250,16 +260,17 @@
 				if (isCollapsed) hiddenUnder = p.path
 				const st = status(p)
 				const counted = usedCount(p)
-				if (filter === 'unused' && counted !== 0) continue
+				if (filter === 'unused' && st !== 'unused') continue
 				if (filter === 'bulk' && st !== 'bulk') continue
-				if (filter === 'used' && counted === 0) continue
+				if (filter === 'used' && st !== 'used') continue
+				if (filter === 'any' && st === 'unused') continue
 				if (q && !p.path.toLowerCase().includes(q)) continue
 				const segs = segments(p.path)
 				const depth = Math.max(segs.length - 1, 0)
 				const denom = denominator(ep, p)
 				const rate = denom > 0 ? Math.min(counted / denom, 1) : 0
 				const bulkRate = denom > 0 ? Math.min(p.bulk / denom, 1) : 0
-				const shown = $('bulk-used').checked ? st : (p.direct > 0 ? 'used' : 'unused')
+				const shown = st
 				const bar = el('span', { className: 'bar' })
 				if ($('bulk-used').checked) bar.append(el('i', { className: 'b', style: `width:${Math.round(Math.min(rate, 1) * 100)}%` }))
 				bar.append(el('i', { style: `width:${Math.round(Math.min(denom > 0 ? p.direct / denom : 0, 1) * 100)}%` }))
