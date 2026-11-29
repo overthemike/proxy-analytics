@@ -81,7 +81,6 @@
 		<div class="muted" id="s-updated"></div>
 	</div>
 	<div class="controls">
-		<label title="Whether the Read in column counts bulk reads (spreads, JSON.stringify, store copies and deep compares). Bulk-only fields are never counted as unused either way."><input type="checkbox" id="bulk-used" checked /> count bulk reads in "Read in"</label>
 		<label><input type="checkbox" id="auto" checked /> live</label>
 		<button id="reset" type="button">Reset data</button>
 	</div>
@@ -128,8 +127,6 @@
 		return x.length - y.length
 	}
 
-	/** Numerator of the "Read in" column; the checkbox decides whether bulk reads count. */
-	const usedCount = (p) => ($('bulk-used').checked ? p.any : p.direct)
 	/** Never read at all. Bulk-only fields were touched, so they are never counted as unused. */
 	const isUnused = (p) => p.any === 0
 	/** Estimated responses that contained the path (inventory may be sampled). */
@@ -223,7 +220,8 @@
 		)
 		section.append(table, el('p', { className: 'legend', textContent:
 			'Counts are responses, not reads: a list of 50 products whose price is rendered counts once for items[*].price. ' +
-			'"Present in" comes from the field inventory; "Read in" is relative to responses that contained the field. ' +
+			'"Present in" comes from the field inventory; "Read in" counts direct reads, relative to responses that contained the field. ' +
+			'In the bar, green is direct reads and orange is responses where the field was only touched by a bulk walk. ' +
 			'Direct = targeted reads (obj.price). Bulk = reads during spreads, JSON.stringify, store copies and deep compares.' }))
 
 		/** Summary shown on a collapsed row: how many nested fields there are and how many are never read. */
@@ -259,7 +257,8 @@
 				const isCollapsed = isParent && collapsed.has(p.path)
 				if (isCollapsed) hiddenUnder = p.path
 				const st = status(p)
-				const counted = usedCount(p)
+				/** Responses where the field was only touched by a bulk walk, never read directly. */
+				const bulkOnly = p.any - p.direct
 				if (filter === 'unused' && st !== 'unused') continue
 				if (filter === 'bulk' && st !== 'bulk') continue
 				if (filter === 'used' && st !== 'used') continue
@@ -268,12 +267,14 @@
 				const segs = segments(p.path)
 				const depth = Math.max(segs.length - 1, 0)
 				const denom = denominator(ep, p)
-				const rate = denom > 0 ? Math.min(counted / denom, 1) : 0
+				const rate = denom > 0 ? Math.min(p.direct / denom, 1) : 0
+				const anyRate = denom > 0 ? Math.min(p.any / denom, 1) : 0
 				const bulkRate = denom > 0 ? Math.min(p.bulk / denom, 1) : 0
 				const shown = st
 				const bar = el('span', { className: 'bar' })
-				if ($('bulk-used').checked) bar.append(el('i', { className: 'b', style: `width:${Math.round(Math.min(rate, 1) * 100)}%` }))
-				bar.append(el('i', { style: `width:${Math.round(Math.min(denom > 0 ? p.direct / denom : 0, 1) * 100)}%` }))
+				// Bulk segment behind the direct one: the orange part is bulk-only responses.
+				bar.append(el('i', { className: 'b', style: `width:${Math.round(anyRate * 100)}%` }))
+				bar.append(el('i', { style: `width:${Math.round(rate * 100)}%` }))
 				tbody.append(el('tr', { className: shown === 'unused' ? 'unused' : '' },
 					tree
 						? el('td', { className: 'field', style: `padding-left:${10 + depth * 18}px`, title: p.path },
@@ -297,7 +298,10 @@
 							el('span', { className: 'parent', textContent: p.path.slice(0, p.path.length - (segs[segs.length - 1] ?? '').length) }),
 							segs[segs.length - 1] ?? p.path),
 					el('td', { textContent: ep.inventoried > 0 ? `${p.present} / ${ep.inventoried} (${pct(p.present / ep.inventoried)})` : '–' }),
-					el('td', {}, `${counted} / ${Math.round(denom)} (${pct(rate)})`, bar),
+					el('td', {},
+						`${p.direct} / ${Math.round(denom)} (${pct(rate)})`,
+						...(bulkOnly > 0 ? [el('span', { className: 'muted', title: 'Responses where this field was only touched by a bulk walk', textContent: ` · +${bulkOnly} bulk` })] : []),
+						bar),
 					el('td', { textContent: String(p.direct) }),
 					el('td', { textContent: String(p.bulk), title: bulkRate ? pct(bulkRate) : '' }),
 					el('td', {}, el('span', { className: `pill ${shown}`, textContent: shown === 'bulk' ? 'bulk only' : shown === 'unused' ? 'never read' : 'read' })),
@@ -330,7 +334,6 @@
 		}
 	}
 
-	$('bulk-used').onchange = render
 	$('reset').onclick = async () => {
 		if (!confirm('Clear all collected data?')) return
 		await fetch('/api/reset', { method: 'POST' })
