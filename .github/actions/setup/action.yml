@@ -1,0 +1,18 @@
+name: Setup
+description: Install pnpm, Node and the workspace's dependencies (exactly as locked).
+inputs:
+  node-version:
+    description: Node.js version
+    default: "24"
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v6
+      with:
+        version: 10
+    - uses: actions/setup-node@v7
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: pnpm
+    - run: pnpm install --frozen-lockfile
+      shell: bash

@@ -4,6 +4,13 @@
 	"description": "Property-level usage analytics for JSON REST APIs: find out which response fields your frontend actually reads.",
 	"author": "Michael Sweeney <overthemike@gmail.com>",
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/overthemike/proxy-analytics.git",
+		"directory": "packages/proxy-analytics"
+	},
+	"homepage": "https://github.com/overthemike/proxy-analytics/tree/main/packages/proxy-analytics#readme",
+	"bugs": "https://github.com/overthemike/proxy-analytics/issues",
 	"type": "module",
 	"sideEffects": false,
 	"main": "./dist/index.cjs",
@@ -25,7 +32,8 @@
 	},
 	"files": [
 		"dist",
-		"README.md"
+		"README.md",
+		"LICENSE"
 	],
 	"scripts": {
 		"build:worker": "node scripts/build-worker.mjs",
@@ -35,7 +43,9 @@
 		"test:watch": "vitest",
 		"bench": "pnpm build:worker && tsx bench/run.ts",
 		"pretypecheck": "pnpm build:worker",
-		"typecheck": "tsc --noEmit -p tsconfig.json"
+		"typecheck": "tsc --noEmit -p tsconfig.json",
+		"check:package": "publint --strict && attw --pack . --profile node16 --exclude-entrypoints ./worker.js",
+		"prepublishOnly": "pnpm build && pnpm test && pnpm check:package"
 	},
 	"keywords": [
 		"analytics",
@@ -68,5 +78,11 @@
 		"valtio": "^2.3.2",
 		"vitest": "^5.1.2",
 		"zustand": "^5.1.0"
+	},
+	"engines": {
+		"node": ">=22"
+	},
+	"publishConfig": {
+		"access": "public"
 	}
 }

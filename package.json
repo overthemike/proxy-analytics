@@ -11,10 +11,16 @@
 		"format": "biome format --write .",
 		"collector": "pnpm --filter @proxy-analytics/collector start",
 		"demo": "pnpm --filter proxy-analytics build:worker && pnpm --filter @proxy-analytics/demo dev",
-		"check:browser": "pnpm --filter @proxy-analytics/demo check"
+		"check:browser": "pnpm --filter @proxy-analytics/demo check",
+		"check:package": "pnpm --filter proxy-analytics check:package",
+		"changeset": "changeset",
+		"version-packages": "changeset version"
 	},
 	"devDependencies": {
+		"@arethetypeswrong/cli": "^0.18.5",
 		"@biomejs/biome": "^2.3.0",
+		"@changesets/cli": "^3.1.0",
+		"publint": "^0.3.25",
 		"typescript": "^5.9.0"
 	},
 	"engines": {
