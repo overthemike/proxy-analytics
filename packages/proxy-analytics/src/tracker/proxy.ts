@@ -145,7 +145,15 @@ const record = (ctx: TrackContext, node: PathNode, bit: number): void => {
 //   - fewer (freeze/seal, Object.keys + a targeted read) → `direct`
 //   - a few keys read again on top of a full walk → those also `direct`
 // Reads outside a window are recorded immediately. Hot-path cost: one integer
-// compare. (JSON.stringify doesn't go through here at all: see toJSON.)
+// compare (two when the object isn't in a window). JSON.stringify doesn't go
+// through here at all: see toJSON.
+//
+// Deep-equal helpers that compare old and new data (dequal, used by SWR;
+// lodash isEqual) enumerate only ONE side, then probe the other with `key in`
+// and `other[key]`, listing its keys last if at all. So while an object at a
+// path is in a window, reads on any other object at that same path are held
+// too, and classified the same way: a component reading a few fields still
+// comes out `direct`, only a read of every key counts as `bulk`.
 // ---------------------------------------------------------------------------
 
 let epoch = 1
@@ -229,6 +237,7 @@ const closeWindow = () => {
 }
 
 const openWindow = (h: HandlerState, expected: number) => {
+	h.node.walkEpoch = epoch
 	if (h.bulkMark === epoch) {
 		if (expected > h.walkExpected) h.walkExpected = expected
 		else if (expected < 0 && h.walkExpected >= 0) return
@@ -259,8 +268,13 @@ const hold = (h: HandlerState, node: PathNode, key: string) => {
 /** Record a read now, or hold it if a walk window is open on this object. */
 const read = (h: HandlerState, node: PathNode, key: string, child: object | undefined) => {
 	if (h.bulkMark !== epoch) {
-		record(h.ctx, node, DIRECT)
-		return
+		if (h.node.walkEpoch !== epoch) {
+			record(h.ctx, node, DIRECT)
+			return
+		}
+		// Another object at this path is being walked right now (old vs new data
+		// in a deep-equal): hold this side's reads for the same classification.
+		openWindow(h, -1)
 	}
 	hold(h, node, key)
 	// Propagate the walk to children reached during it (array elements are read

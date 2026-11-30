@@ -105,6 +105,12 @@ export interface PathNode {
 	 */
 	lastCtx: object | undefined
 	lastBits: number
+	/**
+	 * Epoch in which some object at this path had its keys enumerated. Lets a
+	 * deep-equal that walks one response and reads the other (old vs new data)
+	 * classify both sides as one bulk walk; see `read` in proxy.ts.
+	 */
+	walkEpoch: number
 }
 
 export interface PathTable {
@@ -128,6 +134,7 @@ export function createPathTable(config: PathConfig): PathTable {
 			dynamic: undefined,
 			lastCtx: undefined,
 			lastBits: 0,
+			walkEpoch: 0,
 		}
 		byId.push(node)
 		return node

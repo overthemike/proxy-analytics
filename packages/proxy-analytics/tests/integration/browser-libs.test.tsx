@@ -77,6 +77,41 @@ describe('SWR + React rendering', () => {
 	})
 })
 
+let revalidate: () => Promise<unknown> = async () => {}
+function Title({ url }: { url: string }) {
+	const { data, mutate } = useSWR(url, (u: string) =>
+		fetch(u).then((r) => r.json() as Promise<Product>),
+	)
+	revalidate = mutate
+	return data === undefined ? <p>loading</p> : <h2>{data.name}</h2>
+}
+
+describe('SWR revalidation', () => {
+	// SWR compares old and new data with dequal, which enumerates only the old
+	// side and probes the new one with `in` / `[key]`. Those probes must not
+	// count as direct reads of every field in every revalidated response.
+	it('still reports only the rendered field after revalidating', async () => {
+		h = setup({ apis: api() })
+		render(
+			<SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+				<Title url={`${api()}/products/7`} />
+			</SWRConfig>,
+		)
+		await waitFor(() => screen.getByRole('heading'))
+		for (let i = 0; i < 2; i++) {
+			await act(async () => {
+				await revalidate()
+			})
+		}
+		await act(async () => {})
+		const r = (await h.report())[key('/api/products/:id')]!
+		expect(r.responses).toBe(3)
+		expect(directPaths(r)).toEqual(['name'])
+		expect(r.paths['vendor.internalCode']).toMatchObject({ direct: 0 })
+		expect(r.paths['vendor.internalCode']!.bulk).toBeGreaterThan(0)
+	})
+})
+
 describe('axios (XHR adapter)', () => {
 	it('tracks axios over XMLHttpRequest', async () => {
 		h = setup({ apis: api() })

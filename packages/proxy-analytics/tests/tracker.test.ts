@@ -246,3 +246,61 @@ describe('copies the tracker cannot see through', () => {
 		expect(r.paths['items[*].slug']?.any ?? 0).toBe(0)
 	})
 })
+
+describe('deep-equal of old vs new data (SWR, lodash isEqual)', () => {
+	// The access pattern of dequal (SWR's compare): enumerate `a`, probe `b` with
+	// `in` and `b[key]`, recurse, and list `b`'s keys only at the end.
+	const dequal = (a: unknown, b: unknown): boolean => {
+		if (a === b) return true
+		if (a && b && typeof a === 'object' && typeof b === 'object') {
+			const x = a as Record<string, unknown>
+			const y = b as Record<string, unknown>
+			if (Array.isArray(x)) {
+				let len = x.length
+				if (len !== (y as unknown as unknown[]).length) return false
+				while (len-- && dequal(x[len], y[len]));
+				return len === -1
+			}
+			let n = 0
+			for (const k in x) {
+				n++
+				if (!(k in y) || !dequal(x[k], y[k])) return false
+			}
+			return Object.keys(y).length === n
+		}
+		return false
+	}
+
+	it('counts the side that is only probed as bulk, not direct', async () => {
+		start()
+		const old = h.analytics.track(productList(2), { endpoint: E })
+		const next = h.analytics.track(productList(2), { endpoint: E })
+		expect(dequal(old, next)).toBe(true)
+		await tick()
+		const r = (await h.report())[E]!
+		expect(directPaths(r)).toEqual([])
+		expect(r.paths['items[*].vendor.internalCode']).toMatchObject({ any: 2, direct: 0, bulk: 2 })
+	})
+
+	it('still counts a component reading a field of the new data as direct', async () => {
+		start()
+		const old = h.analytics.track(productList(2), { endpoint: E })
+		const next = h.analytics.track(productList(2), { endpoint: E })
+		dequal(old, next)
+		await tick()
+		void next.items[0]!.name
+		const r = (await h.report())[E]!
+		expect(directPaths(r)).toEqual(['items', 'items[*]', 'items[*].name'])
+	})
+
+	it('does not swallow a targeted read made while another response is being walked', async () => {
+		start()
+		const old = h.analytics.track(productList(2), { endpoint: E })
+		const next = h.analytics.track(productList(2), { endpoint: E })
+		void { ...old } // walk window open on `old` at the root path
+		void next.total // same task, same path, only one key: a real read
+		await tick()
+		const r = (await h.report())[E]!
+		expect(r.paths.total).toMatchObject({ direct: 1 })
+	})
+})
