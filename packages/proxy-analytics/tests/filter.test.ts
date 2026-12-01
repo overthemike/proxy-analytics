@@ -83,3 +83,59 @@ describe('responses filtered by the edge proxy', () => {
 		expect(isTracked(data)).toBe(false)
 	})
 })
+
+describe('asking for filtered responses (the Accept token)', () => {
+	const TOKEN = 'application/vnd.proxy-analytics.filter+json;q=0'
+	const accept = async (init?: RequestInit, input: string | Request = `${api()}/accept`) =>
+		((await (await fetch(input, init)).json()) as { accept: string | null }).accept
+
+	it('adds the token to GETs to your apis, after the default Accept', async () => {
+		h = setup({ apis: api(), baseUrl: server.origin })
+		expect(await accept()).toBe(`*/*, ${TOKEN}`)
+	})
+
+	it("keeps the app's own Accept, in every form fetch takes headers", async () => {
+		h = setup({ apis: api(), baseUrl: server.origin })
+		expect(await accept({ headers: { Accept: 'application/json' } })).toBe(
+			`application/json, ${TOKEN}`,
+		)
+		expect(await accept({ headers: [['accept', 'application/json']] })).toBe(
+			`application/json, ${TOKEN}`,
+		)
+		expect(await accept({ headers: new Headers({ accept: 'text/plain' }) })).toBe(
+			`text/plain, ${TOKEN}`,
+		)
+		const request = new Request(`${api()}/accept`, { headers: { accept: 'application/json' } })
+		expect(await accept(undefined, request)).toBe(`application/json, ${TOKEN}`)
+	})
+
+	it('never adds it twice, or past the 128 bytes browsers allow without a preflight', async () => {
+		h = setup({ apis: api(), baseUrl: server.origin })
+		expect(await accept({ headers: { accept: `application/json, ${TOKEN}` } })).toBe(
+			`application/json, ${TOKEN}`,
+		)
+		const long = `application/json, ${'text/x-long-type-name, '.repeat(4)}*/*`
+		expect(await accept({ headers: { accept: long } })).toBe(long)
+	})
+
+	it('leaves other methods, other addresses, and allowFiltering: false alone', async () => {
+		h = setup({ apis: api(), baseUrl: server.origin })
+		expect(await accept({ method: 'POST', body: '{}' })).not.toContain(TOKEN)
+		h.uninstall()
+		h = setup({ apis: `${server.origin}/elsewhere` })
+		expect(await accept()).not.toContain(TOKEN)
+		h.uninstall()
+		h = setup({ apis: api(), allowFiltering: false })
+		expect(await accept()).not.toContain(TOKEN)
+	})
+
+	it('runs after plugins, so a plugin-set Accept keeps the token too', async () => {
+		h = setup({
+			apis: api(),
+			plugins: [
+				{ name: 'accept', onRequest: (e) => e.setHeader('accept', 'application/hal+json') },
+			],
+		})
+		expect(await accept()).toBe(`application/hal+json, ${TOKEN}`)
+	})
+})

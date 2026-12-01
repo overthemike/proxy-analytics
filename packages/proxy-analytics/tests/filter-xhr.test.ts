@@ -59,3 +59,39 @@ describe('XHR header lookups', () => {
 		spy.mockRestore()
 	})
 })
+
+describe('asking for filtered responses over XHR', () => {
+	const TOKEN = 'application/vnd.proxy-analytics.filter+json;q=0'
+	const acceptOf = (setup?: (xhr: XMLHttpRequest) => void): Promise<string | null> =>
+		new Promise((resolve, reject) => {
+			const xhr = new XMLHttpRequest()
+			xhr.open('GET', `${server.origin}/api/accept`)
+			setup?.(xhr)
+			xhr.addEventListener('loadend', () =>
+				resolve((JSON.parse(xhr.responseText) as { accept: string | null }).accept),
+			)
+			xhr.addEventListener('error', reject)
+			xhr.send()
+		})
+
+	it('adds the token after the default, or after what the app set (axios sets its own)', async () => {
+		h = setup({ apis: `${server.origin}/api` })
+		expect(await acceptOf()).toBe(`*/*, ${TOKEN}`)
+		expect(
+			await acceptOf((x) => x.setRequestHeader('Accept', 'application/json, text/plain, */*')),
+		).toBe(`application/json, text/plain, */*, ${TOKEN}`)
+	})
+
+	it('causes no CORS preflight (Accept stays a safelisted header)', async () => {
+		h = setup({ apis: `${server.origin}/api` })
+		server.preflights.length = 0
+		await acceptOf()
+		await acceptOf((x) => x.setRequestHeader('Accept', 'application/json'))
+		expect(server.preflights).toEqual([])
+	})
+
+	it('is left off with allowFiltering: false', async () => {
+		h = setup({ apis: `${server.origin}/api`, allowFiltering: false })
+		expect(await acceptOf()).not.toContain(TOKEN)
+	})
+})

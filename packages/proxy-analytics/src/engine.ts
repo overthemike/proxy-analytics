@@ -13,6 +13,8 @@ import type { ResponseEvent } from './types'
  */
 export interface Engine {
 	readonly fence: Fence
+	/** Add the filter token to the Accept header of fenced GETs (see filter-signal.ts). */
+	readonly allowFiltering: boolean
 	readonly plugins: PluginRunner
 	readonly report: ReportError
 	readonly table: PathTable
@@ -62,6 +64,8 @@ export interface EngineConfig {
 	readonly inventory: Inventory
 	readonly inventorySampleRate: number
 	readonly trackErrors: boolean
+	/** Ask the edge proxy for filtered responses (Accept token on fenced GETs). */
+	readonly allowFiltering: boolean
 	/** Fraction of fenced responses to track (decided per response). */
 	readonly responseSampleRate: number
 	readonly parseTtl: number
@@ -178,6 +182,7 @@ export function createEngine(config: EngineConfig): Engine {
 
 	return {
 		fence: config.fence,
+		allowFiltering: config.allowFiltering,
 		plugins,
 		report,
 		table: tracker.table,

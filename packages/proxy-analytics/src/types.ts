@@ -47,6 +47,14 @@ export interface ProxyAnalyticsOptions {
 	/** Track non-2xx responses too. Default `false` (error bodies have different shapes). */
 	trackErrors?: boolean
 	/**
+	 * Tell proxy-analytics-edge this app can restore filtered responses, by
+	 * adding one media type to the `Accept` header of GET requests to your
+	 * `apis` (no preflight, never sent elsewhere). The proxy only removes fields
+	 * from requests that carry it. Default `true`; with `false` the SDK never
+	 * changes a request, and the proxy always sends full responses.
+	 */
+	allowFiltering?: boolean
+	/**
 	 * Which interception points to install. All default to `true`.
 	 * - `fetch`: wraps `fetch` and instruments `Response#json/text/clone` for fenced URLs.
 	 * - `xhr`: instruments `XMLHttpRequest#responseText/response` for fenced URLs.

@@ -1,5 +1,6 @@
 import type { Engine } from '../engine'
 import type { Route } from '../fence'
+import { FILTER_TOKEN, withFilterToken } from '../filter-signal'
 import type { ResponseEvent } from '../types'
 
 interface XhrState {
@@ -9,6 +10,8 @@ interface XhrState {
 	accepted: boolean | undefined
 	text: string | undefined
 	data: unknown
+	/** Accept as the app set it (XHR joins repeated values with ", "); undefined: not set. */
+	accept: string | undefined
 }
 
 const noop = () => {}
@@ -53,6 +56,7 @@ export function patchXhr(engine: Engine): () => void {
 	const getResponse = responseDesc.get
 	const originalOpen = proto.open
 	const originalSend = proto.send
+	const originalSetRequestHeader = proto.setRequestHeader
 	const states = new WeakMap<XMLHttpRequest, XhrState>()
 	let active = true
 
@@ -103,6 +107,7 @@ export function patchXhr(engine: Engine): () => void {
 					accepted: undefined,
 					text: undefined,
 					data: undefined,
+					accept: undefined,
 				})
 		} catch (error) {
 			engine.report(error, 'request')
@@ -126,12 +131,40 @@ export function patchXhr(engine: Engine): () => void {
 			} catch (error) {
 				engine.report(error, 'request')
 			}
+			if (engine.allowFiltering && s.route.method === 'GET') {
+				// XHR can't replace a header the app set, only append to it, so: the
+				// app's value plus the token, or the browser default plus the token.
+				const accept = withFilterToken(s.accept ?? null)
+				if (accept !== undefined) {
+					originalSetRequestHeader.call(
+						this,
+						'Accept',
+						s.accept === undefined ? accept : FILTER_TOKEN,
+					)
+				}
+			}
 		}
 		Reflect.apply(originalSend, this, args)
 	}
 
+	/** Remembers the app's Accept on fenced requests, so send() can add to it. */
+	const setRequestHeader = function setRequestHeader(
+		this: XMLHttpRequest,
+		name: string,
+		value: string,
+	): void {
+		const s = active ? states.get(this) : undefined
+		if (s !== undefined && name.toLowerCase() === 'accept') {
+			s.accept = s.accept === undefined ? value : `${s.accept}, ${value}`
+		}
+		originalSetRequestHeader.call(this, name, value)
+	}
+
 	proto.open = open as typeof proto.open
-	if (engine.plugins.hasRequestHooks) proto.send = send as typeof proto.send
+	if (engine.plugins.hasRequestHooks || engine.allowFiltering)
+		proto.send = send as typeof proto.send
+	if (engine.allowFiltering)
+		proto.setRequestHeader = setRequestHeader as typeof proto.setRequestHeader
 
 	Object.defineProperty(proto, 'responseText', {
 		configurable: true,
@@ -161,6 +194,9 @@ export function patchXhr(engine: Engine): () => void {
 		active = false
 		if (proto.open === (open as typeof proto.open)) proto.open = originalOpen
 		if (proto.send === (send as typeof proto.send)) proto.send = originalSend
+		if (proto.setRequestHeader === (setRequestHeader as typeof proto.setRequestHeader)) {
+			proto.setRequestHeader = originalSetRequestHeader
+		}
 		Object.defineProperty(proto, 'responseText', textDesc)
 		Object.defineProperty(proto, 'response', responseDesc)
 	}

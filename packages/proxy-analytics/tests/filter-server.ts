@@ -9,12 +9,34 @@ import { product } from './helpers'
  *   /api/products/:id          description + vendor.internalCode removed, header exposed
  *   /api/hidden/products/:id   same, but the header isn't exposed to browsers (CORS)
  *   /api/forged/products/:id   an x-pa-filter that doesn't match the body
+ *   /api/accept                echoes the Accept header it received
+ * Every OPTIONS (CORS preflight) is recorded in `preflights`.
  */
 export const REMOVED = ['description', 'vendor.internalCode']
 
-export async function startFilteringServer(): Promise<{ origin: string; close(): Promise<void> }> {
+export async function startFilteringServer(): Promise<{
+	origin: string
+	preflights: string[]
+	close(): Promise<void>
+}> {
+	const preflights: string[] = []
 	const server: Server = createServer((req, res) => {
 		const url = new URL(req.url ?? '/', 'http://localhost')
+		if (req.method === 'OPTIONS') {
+			preflights.push(url.pathname)
+			res.writeHead(204, {
+				'access-control-allow-origin': '*',
+				'access-control-allow-headers': '*',
+				'access-control-allow-methods': '*',
+			})
+			res.end()
+			return
+		}
+		if (url.pathname === '/api/accept') {
+			res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' })
+			res.end(JSON.stringify({ method: req.method, accept: req.headers.accept ?? null }))
+			return
+		}
 		const m = /^\/api\/(?:(hidden|forged)\/)?products\/(\d+)$/.exec(url.pathname)
 		res.setHeader('access-control-allow-origin', '*')
 		if (!m) {
@@ -31,6 +53,7 @@ export async function startFilteringServer(): Promise<{ origin: string; close():
 	const { port } = server.address() as AddressInfo
 	return {
 		origin: `http://127.0.0.1:${port}`,
+		preflights,
 		close: () => new Promise((resolve) => server.close(() => resolve())),
 	}
 }

@@ -1,5 +1,6 @@
 import type { Engine } from '../engine'
 import type { Route } from '../fence'
+import { withFilterToken } from '../filter-signal'
 import type { RequestEvent, ResponseEvent } from '../types'
 
 const noop = () => {}
@@ -112,7 +113,7 @@ export function patchFetch(engine: Engine): {
 		if (route === undefined) return Reflect.apply(original, g, args)
 
 		let callArgs = args
-		if (engine.plugins.hasRequestHooks) {
+		if (engine.plugins.hasRequestHooks || (engine.allowFiltering && route.method === 'GET')) {
 			try {
 				callArgs = applyRequestHooks(engine, route, args)
 			} catch (error) {
@@ -182,23 +183,38 @@ function applyRequestHooks(
 	args: Parameters<typeof fetch>,
 ): Parameters<typeof fetch> {
 	let headers: Headers | undefined
+	/** The request's headers as the app set them, copied once on first change. */
+	const editable = (): Headers => {
+		if (headers === undefined) {
+			const [input, init] = args
+			const base =
+				init?.headers ??
+				(typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined)
+			headers = new Headers(base)
+		}
+		return headers
+	}
 	const event: RequestEvent = {
 		transport: 'fetch',
 		url: route.url,
 		method: route.method,
 		endpoint: route.endpoint,
 		setHeader(name, value) {
-			if (headers === undefined) {
-				const [input, init] = args
-				const base =
-					init?.headers ??
-					(typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined)
-				headers = new Headers(base)
-			}
-			headers.set(name, value)
+			editable().set(name, value)
 		},
 	}
 	engine.plugins.onRequest(event)
+	if (engine.allowFiltering && route.method === 'GET') {
+		const [input, init] = args
+		const current =
+			headers?.get('accept') ??
+			new Headers(
+				init?.headers ??
+					(typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined),
+			).get('accept')
+		const accept = withFilterToken(current)
+		if (accept !== undefined) editable().set('accept', accept)
+	}
 	if (headers === undefined) return args
 	const [input, init] = args
 	return [input, { ...init, headers }]

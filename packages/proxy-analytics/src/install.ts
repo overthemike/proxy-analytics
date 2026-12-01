@@ -167,6 +167,7 @@ export function install(options: ProxyAnalyticsOptions): ProxyAnalytics {
 		inventory,
 		inventorySampleRate: options.inventory?.sampleRate ?? 1,
 		trackErrors: options.trackErrors ?? false,
+		allowFiltering: options.allowFiltering ?? true,
 		responseSampleRate,
 		parseTtl: DEFAULT_PARSE_TTL,
 		expectParses: intercept.jsonParse,

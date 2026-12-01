@@ -21,9 +21,9 @@ It's framework-agnostic: it intercepts `fetch`, `XMLHttpRequest` and
 `JSON.parse`, so it works with React, Vue, Svelte, vanilla JS and any HTTP
 client built on those (axios, ky, TanStack Query, SWR, RTK Query, ...).
 
-- ~9.4 KB min+gzip, no runtime dependencies
+- ~9.4 KB min+gzip, plus ~3 KB for restoring filtered responses (its one dependency, `genome`)
 - Only touches responses from the API roots you list; everything else passes through untouched
-- Never adds request headers, never changes request bodies
+- Never changes request bodies. The only header it touches is `Accept` on GETs to your `apis`, to tell [proxy-analytics-edge](#behind-the-edge-proxy) it can restore filtered responses (`allowFiltering: false` turns that off)
 - Parses and inventories responses in a web worker when available
 
 ## Quick start
@@ -219,6 +219,20 @@ example only installs in Node).
 
 This happens for every filtered response, including ones that sampling or a plugin skips for tracking. Reads of a placeholder are tracked like any other read, which is how the dashboard can tell that a field you turned off is still in use.
 
+The proxy only filters responses the SDK asked for. On GET requests to your `apis`, the SDK adds one media type to `Accept`, keeping whatever the app sent:
+
+```
+Accept: application/json, application/vnd.proxy-analytics.filter+json;q=0
+```
+
+Clients without the SDK (a mobile app, another service, `curl`) never send it, so they always get full responses. Three properties keep it harmless:
+
+- **No preflight.** `Accept` stays a CORS-safelisted header. If adding the token would take the value past the 128 bytes browsers allow for that, it's left off, and that request just isn't filtered.
+- **Ignored by content negotiation.** `q=0` means "never send me this type".
+- **Never reaches your API.** The proxy strips the token before forwarding.
+
+`allowFiltering: false` stops the SDK sending it.
+
 There's nothing to configure. Two things are needed:
 
 - `apis` must cover the address your app calls, which is the proxy's.
@@ -238,6 +252,7 @@ install({
 	flushInterval: 10000, // ms
 	endpointKey, // ({ method, url }) => string
 	trackErrors: false, // also track non-2xx JSON responses
+	allowFiltering: true, // ask proxy-analytics-edge for filtered responses (Accept token on GETs to apis)
 	intercept: { fetch: true, xhr: true, jsonParse: true, cloneSafety: true },
 	inventory: { sampleRate: 1, maxArrayItems: 100 },
 	paths: { dynamicKeys: DEFAULT_DYNAMIC_KEYS, maxKeysPerObject: 256, maxDepth: 32 },
