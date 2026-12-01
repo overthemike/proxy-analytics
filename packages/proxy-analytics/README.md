@@ -209,6 +209,23 @@ What the report means on a server:
 Edge runtime routes aren't covered (instrumentation runs per runtime; the
 example only installs in Node).
 
+## Behind the edge proxy
+
+[proxy-analytics-edge](https://github.com/overthemike/proxy-analytics-edge) can remove fields you've turned off from your API's responses. It labels each response it changed with an `x-pa-filter` header naming every removed field and its type. When the SDK sees that header on a response from your `apis`, it:
+
+- puts a typed placeholder (`''`, `0`, `false`, `null`, `{}` or `[]`) back at each removed field
+- checks the result against the header using [`genome/protocol`](https://www.npmjs.com/package/genome)
+- hands your app the restored value, so the app sees the same shape as before and nothing breaks on a missing key
+
+This happens for every filtered response, including ones that sampling or a plugin skips for tracking. Reads of a placeholder are tracked like any other read, which is how the dashboard can tell that a field you turned off is still in use.
+
+There's nothing to configure. Two things are needed:
+
+- `apis` must cover the address your app calls, which is the proxy's.
+- Cross-origin, the browser only lets the SDK see `x-pa-filter` if it's listed in `Access-Control-Expose-Headers`. The edge proxy adds that itself.
+
+If a response's header doesn't check out, the SDK passes the response on as it came and reports a `filter` error to `onError`.
+
 ## Options
 
 ```ts

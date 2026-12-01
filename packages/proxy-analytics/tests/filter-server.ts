@@ -1,0 +1,36 @@
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { filter } from 'genome/protocol'
+import { product } from './helpers'
+
+/**
+ * Plays proxy-analytics-edge: serves products with fields removed by
+ * genome/protocol, labelled with x-pa-filter, the way the edge proxy does.
+ *   /api/products/:id          description + vendor.internalCode removed, header exposed
+ *   /api/hidden/products/:id   same, but the header isn't exposed to browsers (CORS)
+ *   /api/forged/products/:id   an x-pa-filter that doesn't match the body
+ */
+export const REMOVED = ['description', 'vendor.internalCode']
+
+export async function startFilteringServer(): Promise<{ origin: string; close(): Promise<void> }> {
+	const server: Server = createServer((req, res) => {
+		const url = new URL(req.url ?? '/', 'http://localhost')
+		const m = /^\/api\/(?:(hidden|forged)\/)?products\/(\d+)$/.exec(url.pathname)
+		res.setHeader('access-control-allow-origin', '*')
+		if (!m) {
+			res.writeHead(404).end()
+			return
+		}
+		const result = filter(product(Number(m[2])), REMOVED)
+		res.setHeader('content-type', 'application/json')
+		res.setHeader('x-pa-filter', m[1] === 'forged' ? result.id.replace('~', '~name:s,') : result.id)
+		if (m[1] !== 'hidden') res.setHeader('access-control-expose-headers', 'x-pa-filter')
+		res.end(JSON.stringify(result.value))
+	})
+	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+	const { port } = server.address() as AddressInfo
+	return {
+		origin: `http://127.0.0.1:${port}`,
+		close: () => new Promise((resolve) => server.close(() => resolve())),
+	}
+}

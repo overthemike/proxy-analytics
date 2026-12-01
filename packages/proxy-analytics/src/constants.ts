@@ -18,3 +18,9 @@ export const DEFAULT_MAX_KEYS_PER_OBJECT = 256
 export const DEFAULT_INVENTORY_MAX_ARRAY_ITEMS = 100
 /** fetch keepalive bodies are capped at 64KiB by browsers; stay under it. */
 export const KEEPALIVE_LIMIT = 60_000
+
+/**
+ * Set by proxy-analytics-edge on responses it removed fields from: a
+ * genome/protocol ID naming each removed path and its type.
+ */
+export const FILTER_HEADER = 'x-pa-filter'

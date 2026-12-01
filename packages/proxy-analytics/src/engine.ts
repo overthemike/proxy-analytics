@@ -1,3 +1,5 @@
+import { verify } from 'genome/protocol'
+import { FILTER_HEADER } from './constants'
 import type { Fence, Route } from './fence'
 import type { PluginRunner, ReportError } from './plugins'
 import type { PathTable } from './tracker/paths'
@@ -24,7 +26,11 @@ export interface Engine {
 		status: number,
 		header: (name: string) => string | null,
 	): ResponseEvent
-	/** Status, content type and plugin veto. */
+	/**
+	 * Status, content type, sampling and plugin veto. Responses the edge proxy
+	 * filtered are always accepted: if they aren't going to be tracked, they're
+	 * marked restore-only, so the app still gets its placeholders back.
+	 */
 	accepts(event: ResponseEvent): boolean
 	transformBody(text: string, event: ResponseEvent): string
 	/** Response#json path: parse with the native parser, then track. Parse errors propagate. */
@@ -115,16 +121,44 @@ export function createEngine(config: EngineConfig): Engine {
 		return s
 	}
 
+	/** Accepted only so their placeholders get filled: no tracking, no plugins. */
+	const restoreOnly = new WeakSet<ResponseEvent>()
+
+	/**
+	 * Puts placeholders back where the edge proxy removed fields, so the app
+	 * sees the shape it always did. Reads of those placeholders are tracked
+	 * like any other read: that's how the dashboard learns a removed field is
+	 * still in use. If the response doesn't verify, it's passed on as it came.
+	 */
+	const restore = (data: unknown, event: ResponseEvent): unknown => {
+		const id = event.header(FILTER_HEADER)
+		if (id === null) return data
+		const result = verify(data, id)
+		if (result.ok) return result.value
+		report(
+			new Error(`${FILTER_HEADER} response for ${event.endpoint} didn't verify (${result.reason})`),
+			'filter',
+		)
+		return data
+	}
+
 	const track = (data: unknown, event: ResponseEvent, text: string | undefined): unknown => {
 		try {
-			const value = plugins.transformData(data, event)
+			if (restoreOnly.has(event)) return restore(data, event)
+			const value = plugins.transformData(restore(data, event), event)
 			if (typeof value !== 'object' || value === null) return value
 			const s = statsFor(event.endpoint)
 			const wrapped = tracker.wrap(value, s)
 			if (wrapped === value) return value // not trackable (class instance etc.)
 			s.responses++
 			if (config.inventorySampleRate >= 1 || Math.random() < config.inventorySampleRate) {
-				inventory.offer(event.endpoint, text, value)
+				// A filtered body's text is missing the removed fields: inventory the
+				// restored value instead, so presence matches the shape the app sees.
+				inventory.offer(
+					event.endpoint,
+					event.header(FILTER_HEADER) === null ? text : undefined,
+					value,
+				)
 			}
 			plugins.onTrack(event)
 			return wrapped
@@ -132,6 +166,14 @@ export function createEngine(config: EngineConfig): Engine {
 			report(error, 'track')
 			return data
 		}
+	}
+
+	const tracks = (event: ResponseEvent): boolean => {
+		if (config.responseSampleRate < 1 && !(Math.random() < config.responseSampleRate)) return false
+		if (!config.trackErrors && (event.status < 200 || event.status >= 300)) return false
+		const type = event.header('content-type')
+		if (type === null || !JSON_TYPE.test(type)) return false
+		return plugins.onResponse(event)
 	}
 
 	return {
@@ -154,15 +196,14 @@ export function createEngine(config: EngineConfig): Engine {
 		},
 
 		accepts(event) {
-			if (config.responseSampleRate < 1 && !(Math.random() < config.responseSampleRate)) return false
-			if (!config.trackErrors && (event.status < 200 || event.status >= 300)) return false
-			const type = event.header('content-type')
-			if (type === null || !JSON_TYPE.test(type)) return false
-			return plugins.onResponse(event)
+			if (tracks(event)) return true
+			if (event.header(FILTER_HEADER) === null) return false
+			restoreOnly.add(event)
+			return true
 		},
 
 		transformBody(text, event) {
-			return plugins.transformBody(text, event)
+			return restoreOnly.has(event) ? text : plugins.transformBody(text, event)
 		},
 
 		parseAndTrack(text, event) {

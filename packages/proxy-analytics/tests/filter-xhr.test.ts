@@ -1,0 +1,61 @@
+// @vitest-environment jsdom
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { startFilteringServer } from './filter-server'
+import { type Harness, product, setup } from './helpers'
+
+let server: Awaited<ReturnType<typeof startFilteringServer>>
+let h: Harness
+beforeAll(async () => {
+	server = await startFilteringServer()
+})
+afterAll(() => server.close())
+afterEach(() => h?.uninstall())
+
+const get = (url: string, responseType: XMLHttpRequestResponseType = ''): Promise<XMLHttpRequest> =>
+	new Promise((resolve, reject) => {
+		const xhr = new XMLHttpRequest()
+		xhr.open('GET', url)
+		xhr.responseType = responseType
+		xhr.addEventListener('loadend', () => resolve(xhr))
+		xhr.addEventListener('error', reject)
+		xhr.send()
+	})
+
+describe('filtered responses over XMLHttpRequest (axios)', () => {
+	it('restores placeholders for responseText + JSON.parse', async () => {
+		h = setup({ apis: `${server.origin}/api` })
+		const xhr = await get(`${server.origin}/api/products/2`)
+		expect(JSON.parse(xhr.responseText)).toMatchObject({
+			description: '',
+			vendor: { internalCode: '' },
+		})
+	})
+
+	it("restores placeholders for responseType 'json'", async () => {
+		h = setup({ apis: `${server.origin}/api` })
+		const xhr = await get(`${server.origin}/api/products/2`, 'json')
+		expect(JSON.parse(JSON.stringify(xhr.response))).toEqual({
+			...product(2),
+			description: '',
+			vendor: { ...product(2).vendor, internalCode: '' },
+		})
+	})
+
+	it('needs the header exposed: cross-origin, an unexposed x-pa-filter is invisible to the page', async () => {
+		h = setup({ apis: `${server.origin}/api` })
+		const xhr = await get(`${server.origin}/api/hidden/products/2`)
+		expect(xhr.getResponseHeader('x-pa-filter')).toBeNull()
+		expect(JSON.parse(xhr.responseText)).not.toHaveProperty('description')
+	})
+})
+
+describe('XHR header lookups', () => {
+	it("never call getResponseHeader, so browsers don't log errors for unexposed headers", async () => {
+		h = setup({ apis: `${server.origin}/api` })
+		const spy = vi.spyOn(XMLHttpRequest.prototype, 'getResponseHeader')
+		const xhr = await get(`${server.origin}/api/hidden/products/2`)
+		void xhr.responseText
+		expect(spy).not.toHaveBeenCalled()
+		spy.mockRestore()
+	})
+})

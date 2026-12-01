@@ -90,7 +90,15 @@ export interface ProxyAnalyticsOptions {
 	debug?: boolean
 }
 
-export type ErrorPhase = 'request' | 'response' | 'parse' | 'track' | 'flush' | 'plugin' | 'worker'
+export type ErrorPhase =
+	| 'request'
+	| 'response'
+	| 'parse'
+	| 'track'
+	| 'flush'
+	| 'plugin'
+	| 'worker'
+	| 'filter'
 
 export type ReadKind = 'direct' | 'bulk'
 

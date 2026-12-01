@@ -69,6 +69,10 @@ importers:
         version: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)
 
   packages/proxy-analytics:
+    dependencies:
+      genome:
+        specifier: ^2.1.0
+        version: 2.1.0
     devDependencies:
       '@reduxjs/toolkit':
         specifier: ^2.15.0
@@ -1067,6 +1071,10 @@ packages:
 
   function-bind@1.1.2:
     resolution: {integrity: sha512-7XHNxH7qX9xG5mIwxkhumTox/MIRNcOgDrxWsMt2pAr23WHp6MrRlN7FBSFpCpr+oVO0F744iUgR82nJMfG2SA==}
+
+  genome@2.1.0:
+    resolution: {integrity: sha512-UfwadkEEsRuHU5kGTnAXsafs7wcS8iZALCoxzI+vFYsLpXlxa2M9bO3n8tLSillG9Upgtp61dX6V7ts7uEHYeg==}
+    engines: {node: '>=20'}
 
   get-caller-file@2.0.5:
     resolution: {integrity: sha512-DyFP3BM/3YHTQOCUL/w0OZHR0lpKeGrxotcHWcqNEdnltqFwXVfhEBQ94eIo34AfQpo0rGki4cyIiftY06h2Fg==}
@@ -2541,6 +2549,8 @@ snapshots:
     optional: true
 
   function-bind@1.1.2: {}
+
+  genome@2.1.0: {}
 
   get-caller-file@2.0.5: {}
 

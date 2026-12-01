@@ -84,5 +84,8 @@
 	},
 	"publishConfig": {
 		"access": "public"
+	},
+	"dependencies": {
+		"genome": "^2.1.0"
 	}
 }

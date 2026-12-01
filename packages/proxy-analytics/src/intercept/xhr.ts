@@ -14,6 +14,28 @@ interface XhrState {
 const noop = () => {}
 
 /**
+ * Header lookup for an XHR response. Goes through getAllResponseHeaders(),
+ * which lists only what the page may see: getResponseHeader() on a
+ * cross-origin header that isn't exposed makes browsers log a console error
+ * ("Refused to get unsafe header"), and the SDK checks for headers apps never
+ * expose (x-pa-filter on responses the edge proxy didn't filter).
+ */
+const headerReader = (xhr: XMLHttpRequest): ((name: string) => string | null) => {
+	let headers: Map<string, string> | undefined
+	return (name) => {
+		if (headers === undefined) {
+			headers = new Map()
+			for (const line of xhr.getAllResponseHeaders().split('\r\n')) {
+				const colon = line.indexOf(':')
+				if (colon > 0)
+					headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim())
+			}
+		}
+		return headers.get(name.toLowerCase()) ?? null
+	}
+}
+
+/**
  * Instruments XMLHttpRequest by intercepting reads of `responseText` and
  * `response`, rather than load events. That makes the order in which the app
  * registered its own listeners irrelevant: whatever reads the body first gets
@@ -37,7 +59,7 @@ export function patchXhr(engine: Engine): () => void {
 	const decide = (xhr: XMLHttpRequest, s: XhrState): boolean => {
 		if (s.accepted !== undefined) return s.accepted
 		try {
-			const event = engine.event('xhr', s.route, xhr.status, (name) => xhr.getResponseHeader(name))
+			const event = engine.event('xhr', s.route, xhr.status, headerReader(xhr))
 			s.event = event
 			s.accepted = engine.accepts(event)
 		} catch (error) {
