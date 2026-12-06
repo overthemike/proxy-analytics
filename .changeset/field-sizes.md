@@ -1,5 +1,0 @@
----
-"proxy-analytics": minor
----
-
-Send raw size facts and field types, so a dashboard can work out what each field costs and how a response's shape changes over time. The inventory now records the JSON types seen at each path (string, number, boolean, null, object, array), always, as part of the shape. While inventorying, the SDK now records, per path, how many values it saw and how many JSON characters the values without children took (plus array lengths and the length of collapsed keys), each response's body length, and, where the browser exposes it through Resource Timing, the compressed size on the wire. Responses filtered by proxy-analytics-edge are reported by their length as received, not measured. The SDK only counts: sizes of fields, objects and responses are rebuilt from these facts by whatever receives them. It runs with the inventory, in the worker by default. Batches gain optional `types`, `sized`, `sizes`, `body`, `wire` and `filtered` fields; collectors that don't know them ignore them. New option `inventory.sizes` (default `true`) turns size facts off.
