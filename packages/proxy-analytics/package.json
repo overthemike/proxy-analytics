@@ -1,6 +1,6 @@
 {
 	"name": "proxy-analytics",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"description": "Property-level usage analytics for JSON REST APIs: find out which response fields your frontend actually reads.",
 	"author": "Michael Sweeney <overthemike@gmail.com>",
 	"license": "MIT",
