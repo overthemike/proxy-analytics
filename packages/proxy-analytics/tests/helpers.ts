@@ -103,6 +103,8 @@ export interface PathReport {
 	size: [number, number, number]
 	/** JSON types seen (TYPE_BIT bits, combined). */
 	types: number
+	/** [responses with the app's own placeholder here, its JSON types]. */
+	placeholders: [number, number]
 }
 export interface EndpointReport {
 	responses: number
@@ -177,6 +179,7 @@ export function mergeBatches(batches: readonly Batch[]): Report {
 					present: 0,
 					size: [0, 0, 0],
 					types: 0,
+					placeholders: [0, 0],
 				}
 				r.paths[path] = entry
 				return entry
@@ -189,6 +192,10 @@ export function mergeBatches(batches: readonly Batch[]): Report {
 			}
 			for (const [i, count] of e.present ?? []) p(b.paths[i]!).present += count
 			for (const [i, bits] of e.types ?? []) p(b.paths[i]!).types |= bits
+			for (const [i, n, bits] of e.placeholders ?? []) {
+				const entry = p(b.paths[i]!)
+				entry.placeholders = [entry.placeholders[0] + n, entry.placeholders[1] | bits]
+			}
 			for (const [i, n, chars, extra = 0] of e.sizes ?? []) {
 				const size = p(b.paths[i]!).size
 				size[0] += n

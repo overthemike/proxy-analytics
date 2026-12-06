@@ -1,12 +1,13 @@
 import { verify } from 'genome/protocol'
 import { FILTER_HEADER } from './constants'
 import type { Fence, Route } from './fence'
+import { applyPlaceholders, type Placed } from './placeholders'
 import type { PluginRunner, ReportError } from './plugins'
 import type { PathTable } from './tracker/paths'
 import type { EndpointStats, Tracker } from './tracker/proxy'
 import { wireSizes } from './resource-timing'
 import type { Inventory } from './transport/inventory'
-import type { ResponseEvent } from './types'
+import type { RemovedField, ResponseEvent } from './types'
 
 /**
  * Everything the interceptors need, in one place. Interceptors decide *whether*
@@ -69,6 +70,8 @@ export interface EngineConfig {
 	readonly trackErrors: boolean
 	/** Ask the edge proxy for filtered responses (Accept token on fenced GETs). */
 	readonly allowFiltering: boolean
+	/** The app's own placeholders for removed fields (the `placeholder` option). */
+	readonly placeholder: ((field: RemovedField) => unknown) | undefined
 	/** Fraction of fenced responses to track (decided per response). */
 	readonly responseSampleRate: number
 	readonly parseTtl: number
@@ -136,23 +139,31 @@ export function createEngine(config: EngineConfig): Engine {
 	 * sees the shape it always did. Reads of those placeholders are tracked
 	 * like any other read: that's how the dashboard learns a removed field is
 	 * still in use. If the response doesn't verify, it's passed on as it came.
+	 * Also returns where the app's own placeholders went (for the inventory).
 	 */
-	const restore = (data: unknown, event: ResponseEvent): unknown => {
+	const restore = (data: unknown, event: ResponseEvent): [unknown, Placed | undefined] => {
 		const id = event.header(FILTER_HEADER)
-		if (id === null) return data
+		if (id === null) return [data, undefined]
 		const result = verify(data, id)
-		if (result.ok) return result.value
+		if (result.ok) {
+			const placed =
+				config.placeholder === undefined
+					? undefined
+					: applyPlaceholders(result.value, id, event, config.placeholder, report)
+			return [result.value, placed]
+		}
 		report(
 			new Error(`${FILTER_HEADER} response for ${event.endpoint} didn't verify (${result.reason})`),
 			'filter',
 		)
-		return data
+		return [data, undefined]
 	}
 
 	const track = (data: unknown, event: ResponseEvent, text: string | undefined): unknown => {
 		try {
-			if (restoreOnly.has(event)) return restore(data, event)
-			const value = plugins.transformData(restore(data, event), event)
+			if (restoreOnly.has(event)) return restore(data, event)[0]
+			const [restored, placed] = restore(data, event)
+			const value = plugins.transformData(restored, event)
 			if (typeof value !== 'object' || value === null) return value
 			const s = statsFor(event.endpoint)
 			const wrapped = tracker.wrap(value, s)
@@ -169,6 +180,8 @@ export function createEngine(config: EngineConfig): Engine {
 					measure: config.inventorySizes && !filtered,
 					bodyLength: text?.length,
 					wire: config.inventorySizes ? wireSizes(event.url) : undefined,
+					hints: placed?.hints,
+					custom: placed?.custom,
 				})
 			}
 			plugins.onTrack(event)

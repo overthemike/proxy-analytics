@@ -1,4 +1,4 @@
-import { inventoryPaths, type PathConfig, type SizeFacts } from '../tracker/paths'
+import { inventoryPaths, type PathConfig, type SizeFacts, type TypeHints } from '../tracker/paths'
 
 /** What the inventory saw of one endpoint in a window. */
 export interface EndpointInventory {
@@ -10,6 +10,8 @@ export interface EndpointInventory {
 	types: Map<string, number>
 	/** path → raw size facts, summed over measured responses */
 	sizes: Map<string, SizeFacts>
+	/** path → [responses where the app's own placeholder went there, JSON types of those placeholders] */
+	custom: Map<string, [responses: number, types: number]>
 	/**
 	 * Counters, summed (an array so they merge in one loop):
 	 * [measured, bodies, bodyChars, timed, encoded, decoded, filtered, filteredChars]
@@ -34,6 +36,10 @@ export interface OfferInfo {
 	readonly bodyLength: number | undefined
 	/** [encodedBodySize, decodedBodySize] from Resource Timing, when the browser exposes them. */
 	readonly wire: readonly [encoded: number, decoded: number] | undefined
+	/** Where the app's own placeholders went, with the original types to record there. */
+	readonly hints?: TypeHints | undefined
+	/** Fields that got the app's own placeholder → the placeholder's JSON type. */
+	readonly custom?: ReadonlyMap<string, number> | undefined
 }
 
 /** What a walk found, on this thread or in the worker. */
@@ -61,6 +67,7 @@ const entryOf = (snapshot: InventorySnapshot, endpoint: string): EndpointInvento
 			present: new Map(),
 			types: new Map(),
 			sizes: new Map(),
+			custom: new Map(),
 			totals: [0, 0, 0, 0, 0, 0, 0, 0],
 		}
 		snapshot.set(endpoint, entry)
@@ -84,6 +91,20 @@ const addFacts = (into: Map<string, SizeFacts>, from: Iterable<readonly [string,
 	}
 }
 
+const addCustom = (
+	into: Map<string, [number, number]>,
+	from: Iterable<readonly [string, readonly [number, number]]>,
+) => {
+	for (const [path, [n, bits]] of from) {
+		const current = into.get(path)
+		if (current === undefined) into.set(path, [n, bits])
+		else {
+			current[0] += n
+			current[1] |= bits
+		}
+	}
+}
+
 export function mergeInto(target: InventorySnapshot, source: InventorySnapshot): InventorySnapshot {
 	for (const [endpoint, entry] of source) {
 		const into = entryOf(target, endpoint)
@@ -92,6 +113,7 @@ export function mergeInto(target: InventorySnapshot, source: InventorySnapshot):
 			into.present.set(path, (into.present.get(path) ?? 0) + count)
 		addTypes(into.types, entry.types)
 		addFacts(into.sizes, entry.sizes)
+		addCustom(into.custom, entry.custom)
 		for (let i = 0; i < into.totals.length; i++) into.totals[i]! += entry.totals[i] ?? 0
 	}
 	return target
@@ -121,6 +143,12 @@ export function record(
 		t[3]!++
 		t[4]! += info.wire[0]
 		t[5]! += info.wire[1]
+	}
+	if (info.custom !== undefined) {
+		addCustom(
+			entry.custom,
+			[...info.custom].map(([path, bits]) => [path, [1, bits]] as const),
+		)
 	}
 	if (info.filtered && info.bodyLength !== undefined) {
 		t[6]!++
@@ -169,7 +197,15 @@ export function createMainInventory(
 			record(
 				snapshot,
 				item.endpoint,
-				inventoryPaths(item.data, config, maxArrayItems, item.info.measure, raw),
+				inventoryPaths(
+					item.data,
+					config,
+					maxArrayItems,
+					item.info.measure,
+					raw,
+					undefined,
+					item.info.hints,
+				),
 				item.info,
 			)
 			if (Date.now() - start > budgetMs) break

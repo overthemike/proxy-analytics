@@ -1,7 +1,15 @@
 import { KEEPALIVE_LIMIT, PAYLOAD_VERSION } from '../constants'
 import type { PathTable } from '../tracker/paths'
 import type { EndpointStats } from '../tracker/proxy'
-import type { Batch, EndpointBatch, PresenceTuple, ReadTuple, SizeTuple, TypeTuple } from '../types'
+import type {
+	Batch,
+	EndpointBatch,
+	PlaceholderTuple,
+	PresenceTuple,
+	ReadTuple,
+	SizeTuple,
+	TypeTuple,
+} from '../types'
 import type { InventorySnapshot } from './inventory'
 
 /** Reads taken out of the live counters (which are reset). */
@@ -81,6 +89,11 @@ export function buildBatch(
 		if (bodies) e.body = [bodies, bodyChars!]
 		if (timed) e.wire = [timed, encoded!, decoded!]
 		if (filtered) e.filtered = [filtered, filteredChars!]
+		if (inv.custom.size > 0) {
+			const placeholders: PlaceholderTuple[] = []
+			for (const [p, [n, bits]] of inv.custom) placeholders.push([idx(p), n, bits])
+			e.placeholders = placeholders
+		}
 	}
 
 	if (byKey.size === 0) return undefined

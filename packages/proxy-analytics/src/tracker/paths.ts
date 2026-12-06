@@ -209,7 +209,7 @@ export const TYPE_BIT = {
 
 const PRIMITIVE_BIT: Readonly<Record<string, number>> = { string: 1, number: 2, boolean: 4 }
 /** The TYPE_BIT of a JSON value (written without the table, so the walk stays small). */
-const typeBit = (value: unknown): number =>
+export const typeBit = (value: unknown): number =>
 	value === null ? 8 : Array.isArray(value) ? 32 : (PRIMITIVE_BIT[typeof value] ?? 16)
 
 /** What one inventory walk found. */
@@ -241,6 +241,14 @@ export const leafChars = (value: unknown): number =>
  * `measure`, raw size facts for each. Runs in the worker or in idle time on
  * the main thread.
  */
+/**
+ * Where the app's own placeholders went, with the removed values' original
+ * types: parent object → key → TYPE_BIT. The inventory records those types
+ * (and treats the field as a leaf), so a placeholder of another type (`"0"`
+ * for a number) doesn't reach the dashboard as a change in the API.
+ */
+export type TypeHints = WeakMap<object, Map<string, number>>
+
 export function inventoryPaths(
 	data: unknown,
 	config: PathConfig,
@@ -249,6 +257,7 @@ export function inventoryPaths(
 	/** Resolves tracking proxies to raw data so the walk never triggers traps. */
 	raw: (value: object) => object = (value) => value,
 	out: Set<string> = new Set(),
+	hints?: TypeHints,
 ): PathInventory {
 	// Named-key count per path, mirroring PathTable's overflow cap. (Which keys
 	// overflow can differ from the main thread when an object has more than
@@ -267,8 +276,13 @@ export function inventoryPaths(
 			facts[2] += extra
 		}
 	}
-	const walk = (input: unknown, path: string, depth: number, keyChars: number) => {
+	const walk = (input: unknown, path: string, depth: number, keyChars: number, hint?: number) => {
 		const value = input !== null && typeof input === 'object' ? raw(input) : input
+		if (hint !== undefined) {
+			// The app's own placeholder: record the removed value's type, not the placeholder's.
+			types.set(path, (types.get(path) ?? 0) | hint)
+			return note(path, 0, keyChars)
+		}
 		if (path !== '') types.set(path, (types.get(path) ?? 0) | typeBit(value))
 		if (value === null || typeof value !== 'object') return note(path, leafChars(value), keyChars)
 		if (depth >= config.maxDepth) return note(path, 0, keyChars)
@@ -285,6 +299,7 @@ export function inventoryPaths(
 			return
 		}
 		const record = value as Record<string, unknown>
+		const placed = hints?.get(record)
 		let keys = 0
 		for (const key in record) {
 			if (!Object.hasOwn(record, key)) continue
@@ -309,7 +324,7 @@ export function inventoryPaths(
 			}
 			out.add(childPath)
 			// A collapsed key's name isn't in the path, so its length is kept here.
-			walk(record[key], childPath, depth + 1, dynamic ? key.length + 2 : 0)
+			walk(record[key], childPath, depth + 1, dynamic ? key.length + 2 : 0, placed?.get(key))
 		}
 		note(path, keys === 0 ? 2 : 0, keyChars)
 	}

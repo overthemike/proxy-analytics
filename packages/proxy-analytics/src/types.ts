@@ -55,6 +55,22 @@ export interface ProxyAnalyticsOptions {
 	 */
 	allowFiltering?: boolean
 	/**
+	 * Your own placeholders for fields the edge proxy removed. Called once per
+	 * removed field per response, after the SDK filled in the defaults (`""`,
+	 * `0`, `false`, `null`, `{}`, `[]`); return a value to use instead, or
+	 * `undefined` to keep the default. A value of another type is allowed, but
+	 * code that relies on the field's type may then break (`"0".toFixed()`).
+	 * Reads of custom placeholders are tracked like any other read.
+	 *
+	 * ```ts
+	 * placeholder: ({ path, type }) => {
+	 *   if (path === 'seo.description') return 'N/A'
+	 *   if (type === 'boolean') return true
+	 * }
+	 * ```
+	 */
+	placeholder?: (field: RemovedField) => unknown
+	/**
 	 * Which interception points to install. All default to `true`.
 	 * - `fetch`: wraps `fetch` and instruments `Response#json/text/clone` for fenced URLs.
 	 * - `xhr`: instruments `XMLHttpRequest#responseText/response` for fenced URLs.
@@ -103,6 +119,18 @@ export interface ProxyAnalyticsOptions {
 	plugins?: readonly ProxyAnalyticsPlugin[]
 	onError?: (error: unknown, phase: ErrorPhase) => void
 	debug?: boolean
+}
+
+/** A field the edge proxy removed from a response, as the `placeholder` option sees it. */
+export interface RemovedField {
+	/** The response's endpoint key, e.g. `GET /api/products/:id`. */
+	readonly endpoint: string
+	/** The field's path, as the proxy's rule names it: `items[*].price`, `byId.{*}.name`, `["a.b"]`. */
+	readonly path: string
+	/** Its JSON type in the original response. */
+	readonly type: 'string' | 'number' | 'boolean' | 'null' | 'emptyObject' | 'emptyArray'
+	/** The request URL, when known. */
+	readonly url: URL | undefined
 }
 
 export type ErrorPhase =
@@ -218,6 +246,13 @@ export type SizeTuple =
 	| [path: number, occurrences: number, chars: number]
 	| [path: number, occurrences: number, chars: number, extra: number]
 
+/**
+ * [pathIndex, responses, types]: of the inventoried responses, those in which
+ * the field was removed by the edge proxy and given the app's own placeholder,
+ * and the JSON types of the placeholders used (TYPE_BIT bits). Never the values.
+ */
+export type PlaceholderTuple = [path: number, responses: number, types: number]
+
 export interface EndpointBatch {
 	/** Endpoint key, e.g. `GET /api/products/:id`. */
 	key: string
@@ -237,6 +272,8 @@ export interface EndpointBatch {
 	wire?: [responses: number, encoded: number, decoded: number]
 	/** [responses, chars] of responses the edge proxy filtered, their length as received. */
 	filtered?: [responses: number, chars: number]
+	/** Fields that got the app's own placeholder (the `placeholder` option), in inventoried responses. */
+	placeholders?: PlaceholderTuple[]
 }
 
 export interface Batch {

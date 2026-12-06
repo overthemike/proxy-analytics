@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { filter } from 'genome/protocol'
-import { product } from './helpers'
+import { product, productList } from './helpers'
 
 /**
  * Plays proxy-analytics-edge: serves products with fields removed by
@@ -9,10 +9,17 @@ import { product } from './helpers'
  *   /api/products/:id          description + vendor.internalCode removed, header exposed
  *   /api/hidden/products/:id   same, but the header isn't exposed to browsers (CORS)
  *   /api/forged/products/:id   an x-pa-filter that doesn't match the body
+ *   /api/listing               a list of products, with fields removed inside the list (LIST_REMOVED)
  *   /api/accept                echoes the Accept header it received
  * Every OPTIONS (CORS preflight) is recorded in `preflights`.
  */
 export const REMOVED = ['description', 'vendor.internalCode']
+export const LIST_REMOVED = [
+	'page',
+	'items[*].description',
+	'items[*].price.amount',
+	'items[*].price.compareAt',
+]
 
 export async function startFilteringServer(): Promise<{
 	origin: string
@@ -35,6 +42,17 @@ export async function startFilteringServer(): Promise<{
 		if (url.pathname === '/api/accept') {
 			res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' })
 			res.end(JSON.stringify({ method: req.method, accept: req.headers.accept ?? null }))
+			return
+		}
+		if (url.pathname === '/api/listing') {
+			const result = filter(productList(3), LIST_REMOVED)
+			res.writeHead(200, {
+				'content-type': 'application/json',
+				'access-control-allow-origin': '*',
+				'access-control-expose-headers': 'x-pa-filter',
+				'x-pa-filter': result.id,
+			})
+			res.end(JSON.stringify(result.value))
 			return
 		}
 		const m = /^\/api\/(?:(hidden|forged)\/)?products\/(\d+)$/.exec(url.pathname)

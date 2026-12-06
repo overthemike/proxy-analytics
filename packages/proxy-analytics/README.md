@@ -242,6 +242,28 @@ There's nothing to configure. Two things are needed:
 
 If a response's header doesn't check out, the SDK passes the response on as it came and reports a `filter` error to `onError`.
 
+### Your own placeholders
+
+The defaults keep each field's type, so code like `price.amount.toFixed(2)` keeps working. To use something else, pass `placeholder`. It's called once per removed field per response, with the field's `endpoint`, `path` (as the proxy's rule names it: `items[*].price`, `byId.{*}.name`), original JSON `type` and the request `url`. Return a value to use, or `undefined` to keep the default:
+
+```ts
+install({
+	apis: '/api',
+	placeholder: ({ endpoint, path, type }) => {
+		if (path === 'seo.description') return 'N/A'
+		if (endpoint === 'GET /api/pages/:slug' && path === 'seo.title') return 'Untitled'
+		if (type === 'boolean') return true
+		// undefined: the default ('', 0, false, null, {} or [])
+	},
+})
+```
+
+- **Any JSON value works, including another type** (`'0'` for a number). That's your call: code that relies on the field's type may then break.
+- **A visible marker helps during rollout.** With `'[removed]'`, you can see on the page exactly where a removed field is still shown.
+- **Reads are still tracked.** The dashboard still learns that a removed field is in use, and it records the field's original type, not the placeholder's. It's also told which fields got your own placeholder and that placeholder's JSON type (never the value), so it can tell reads you planned for from code that breaks.
+- **Objects and arrays are copied** for every place they go, so returning the same constant is safe.
+- **If the function throws**, or returns something that isn't JSON (a function, a symbol, a bigint), that field keeps the default and a `filter` error goes to `onError`.
+
 ## Options
 
 ```ts
@@ -255,6 +277,7 @@ install({
 	endpointKey, // ({ method, url }) => string
 	trackErrors: false, // also track non-2xx JSON responses
 	allowFiltering: true, // ask proxy-analytics-edge for filtered responses (Accept token on GETs to apis)
+	placeholder, // ({ endpoint, path, type, url }) => value | undefined, for fields the proxy removed
 	intercept: { fetch: true, xhr: true, jsonParse: true, cloneSafety: true },
 	inventory: { sampleRate: 1, maxArrayItems: 100, sizes: true }, // sizes: raw size facts per field and response
 	paths: { dynamicKeys: DEFAULT_DYNAMIC_KEYS, maxKeysPerObject: 256, maxDepth: 32 },
@@ -363,7 +386,8 @@ preflight), via `sendBeacon` on page hide:
 			"sizes": [[2, 3, 120], [1, 9, 0, 9]], // [pathIndex, occurrences, chars, extra?]: see below
 			"body": [3, 2412], // [responses, chars]: body length, where the text was available
 			"wire": [3, 610, 2412], // [responses, encoded, decoded] from Resource Timing, when exposed
-			"filtered": [1, 803] // [responses, chars as received] of filtered responses
+			"filtered": [1, 803], // [responses, chars as received] of filtered responses
+			"placeholders": [[2, 1, 1]] // [pathIndex, responses, types]: the app's own placeholders, see below
 		}
 	]
 }
@@ -378,8 +402,15 @@ characters of values without children: primitives, strings with their quotes,
 and empty `{}`/`[]`) and, for `[*]` paths, the elements present (walked or
 not), or for `{*}` paths, the characters of the collapsed keys. That's enough
 to rebuild the JSON size of any field, object or response; the SDK doesn't do
-that itself. `sizes`, `body`, `wire` and `filtered` are left out when there's
-nothing to report.
+that itself.
+
+`placeholders` lists fields the edge proxy removed that got the app's own
+placeholder (the `placeholder` option): in how many inventoried responses, and
+the JSON types of the placeholders used. Never the values: the function sees
+the URL and can return anything.
+
+`sizes`, `body`, `wire`, `filtered` and `placeholders` are left out when
+there's nothing to report.
 
 ## Performance
 
