@@ -23,7 +23,7 @@ client built on those (axios, ky, TanStack Query, SWR, RTK Query, ...).
 
 - ~9.4 KB min+gzip, plus ~3 KB for restoring filtered responses (its one dependency, `genome`)
 - Only touches responses from the API roots you list; everything else passes through untouched
-- Never changes request bodies. The only header it touches is `Accept` on GETs to your `apis`, to tell [proxy-analytics-edge](#behind-the-edge-proxy) it can restore filtered responses (`allowFiltering: false` turns that off)
+- Never changes request bodies. The only header it touches is `Accept` on GETs to your `apis`, to tell an edge proxy it can [restore filtered responses](#filtered-responses) (`allowFiltering: false` turns that off)
 - Parses and inventories responses in a web worker when available
 
 ## Quick start
@@ -211,15 +211,15 @@ What the report means on a server:
 Edge runtime routes aren't covered (instrumentation runs per runtime; the
 example only installs in Node).
 
-## Behind the edge proxy
+## Filtered responses
 
-[proxy-analytics-edge](https://github.com/overthemike/proxy-analytics-edge) can remove fields you've turned off from your API's responses. It labels each response it changed with an `x-pa-filter` header naming every removed field and its type. When the SDK sees that header on a response from your `apis`, it:
+An edge proxy in front of your API can remove fields you've turned off from its responses, to save bandwidth without changing the API. [proxyanalytics.dev](https://proxyanalytics.dev) offers one; any proxy that follows the protocol below works the same way. It labels each response it changed with an `x-pa-filter` header: a [`genome/protocol`](https://www.npmjs.com/package/genome) ID naming every removed field and its type. When the SDK sees that header on a response from your `apis`, it:
 
 - puts a typed placeholder (`''`, `0`, `false`, `null`, `{}` or `[]`) back at each removed field
 - checks the result against the header using [`genome/protocol`](https://www.npmjs.com/package/genome)
 - hands your app the restored value, so the app sees the same shape as before and nothing breaks on a missing key
 
-This happens for every filtered response, including ones that sampling or a plugin skips for tracking. Reads of a placeholder are tracked like any other read, which is how the dashboard can tell that a field you turned off is still in use.
+This happens for every filtered response, including ones that sampling or a plugin skips for tracking. Reads of a placeholder are tracked like any other read, which is how a dashboard can tell that a field you turned off is still in use.
 
 The proxy only filters responses the SDK asked for. On GET requests to your `apis`, the SDK adds one media type to `Accept`, keeping whatever the app sent:
 
@@ -231,14 +231,14 @@ Clients without the SDK (a mobile app, another service, `curl`) never send it, s
 
 - **No preflight.** `Accept` stays a CORS-safelisted header. If adding the token would take the value past the 128 bytes browsers allow for that, it's left off, and that request just isn't filtered.
 - **Ignored by content negotiation.** `q=0` means "never send me this type".
-- **Never reaches your API.** The proxy strips the token before forwarding.
+- **Never reaches your API.** The proxy should strip the token before forwarding (the hosted one does).
 
 `allowFiltering: false` stops the SDK sending it.
 
 There's nothing to configure. Two things are needed:
 
 - `apis` must cover the address your app calls, which is the proxy's.
-- Cross-origin, the browser only lets the SDK see `x-pa-filter` if it's listed in `Access-Control-Expose-Headers`. The edge proxy adds that itself.
+- Cross-origin, the browser only lets the SDK see `x-pa-filter` if it's listed in `Access-Control-Expose-Headers`. The proxy has to add it (the hosted one does).
 
 If a response's header doesn't check out, the SDK passes the response on as it came and reports a `filter` error to `onError`.
 
@@ -276,7 +276,7 @@ install({
 	flushInterval: 10000, // ms
 	endpointKey, // ({ method, url }) => string
 	trackErrors: false, // also track non-2xx JSON responses
-	allowFiltering: true, // ask proxy-analytics-edge for filtered responses (Accept token on GETs to apis)
+	allowFiltering: true, // ask an edge proxy for filtered responses (Accept token on GETs to apis)
 	placeholder, // ({ endpoint, path, type, url }) => value | undefined, for fields the proxy removed
 	intercept: { fetch: true, xhr: true, jsonParse: true, cloneSafety: true },
 	inventory: { sampleRate: 1, maxArrayItems: 100, sizes: true }, // sizes: raw size facts per field and response

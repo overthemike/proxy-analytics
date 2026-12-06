@@ -4,7 +4,7 @@ import { filter } from 'genome/protocol'
 import { product, productList } from './helpers'
 
 /**
- * Plays proxy-analytics-edge: serves products with fields removed by
+ * Plays the edge proxy: serves products with fields removed by
  * genome/protocol, labelled with x-pa-filter, the way the edge proxy does.
  *   /api/products/:id          description + vendor.internalCode removed, header exposed
  *   /api/hidden/products/:id   same, but the header isn't exposed to browsers (CORS)

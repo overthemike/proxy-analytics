@@ -20,7 +20,7 @@ export const DEFAULT_INVENTORY_MAX_ARRAY_ITEMS = 100
 export const KEEPALIVE_LIMIT = 60_000
 
 /**
- * Set by proxy-analytics-edge on responses it removed fields from: a
+ * Set by the edge proxy on responses it removed fields from: a
  * genome/protocol ID naming each removed path and its type.
  */
 export const FILTER_HEADER = 'x-pa-filter'

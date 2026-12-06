@@ -1,5 +1,5 @@
 /**
- * How the SDK tells proxy-analytics-edge "I can restore filtered responses":
+ * How the SDK tells the edge proxy "I can restore filtered responses":
  * one extra media type on the Accept header of GETs to your `apis`.
  *
  *   Accept: application/json, application/vnd.proxy-analytics.filter+json;q=0
