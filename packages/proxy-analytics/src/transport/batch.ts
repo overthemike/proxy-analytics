@@ -1,7 +1,7 @@
 import { KEEPALIVE_LIMIT, PAYLOAD_VERSION } from '../constants'
 import type { PathTable } from '../tracker/paths'
 import type { EndpointStats } from '../tracker/proxy'
-import type { Batch, EndpointBatch, PresenceTuple, ReadTuple } from '../types'
+import type { Batch, EndpointBatch, PresenceTuple, ReadTuple, SizeTuple, TypeTuple } from '../types'
 import type { InventorySnapshot } from './inventory'
 
 /** Reads taken out of the live counters (which are reset). */
@@ -66,6 +66,21 @@ export function buildBatch(
 		const present: PresenceTuple[] = []
 		for (const [p, count] of inv.present) present.push([idx(p), count])
 		e.present = present
+		const types: TypeTuple[] = []
+		for (const [p, bits] of inv.types) if (bits) types.push([idx(p), bits])
+		if (types.length > 0) e.types = types
+		const [measured, bodies, bodyChars, timed, encoded, decoded, filtered, filteredChars] =
+			inv.totals
+		if (measured) {
+			e.sized = measured
+			const sizes: SizeTuple[] = []
+			for (const [p, [n, chars, extra]] of inv.sizes)
+				sizes.push(extra ? [idx(p), n, chars, extra] : [idx(p), n, chars])
+			e.sizes = sizes
+		}
+		if (bodies) e.body = [bodies, bodyChars!]
+		if (timed) e.wire = [timed, encoded!, decoded!]
+		if (filtered) e.filtered = [filtered, filteredChars!]
 	}
 
 	if (byKey.size === 0) return undefined

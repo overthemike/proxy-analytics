@@ -4,6 +4,7 @@ import type { Fence, Route } from './fence'
 import type { PluginRunner, ReportError } from './plugins'
 import type { PathTable } from './tracker/paths'
 import type { EndpointStats, Tracker } from './tracker/proxy'
+import { wireSizes } from './resource-timing'
 import type { Inventory } from './transport/inventory'
 import type { ResponseEvent } from './types'
 
@@ -63,6 +64,8 @@ export interface EngineConfig {
 	readonly tracker: Tracker
 	readonly inventory: Inventory
 	readonly inventorySampleRate: number
+	/** Measure field and body sizes while inventorying. */
+	readonly inventorySizes: boolean
 	readonly trackErrors: boolean
 	/** Ask the edge proxy for filtered responses (Accept token on fenced GETs). */
 	readonly allowFiltering: boolean
@@ -158,11 +161,15 @@ export function createEngine(config: EngineConfig): Engine {
 			if (config.inventorySampleRate >= 1 || Math.random() < config.inventorySampleRate) {
 				// A filtered body's text is missing the removed fields: inventory the
 				// restored value instead, so presence matches the shape the app sees.
-				inventory.offer(
-					event.endpoint,
-					event.header(FILTER_HEADER) === null ? text : undefined,
-					value,
-				)
+				// Its sizes aren't measured (placeholders aren't real values); its
+				// length as received is kept, to show what filtering actually saved.
+				const filtered = event.header(FILTER_HEADER) !== null
+				inventory.offer(event.endpoint, filtered ? undefined : text, value, {
+					filtered,
+					measure: config.inventorySizes && !filtered,
+					bodyLength: text?.length,
+					wire: config.inventorySizes ? wireSizes(event.url) : undefined,
+				})
 			}
 			plugins.onTrack(event)
 			return wrapped

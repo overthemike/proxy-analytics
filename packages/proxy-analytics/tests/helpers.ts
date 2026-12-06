@@ -99,10 +99,22 @@ export interface PathReport {
 	direct: number
 	bulk: number
 	present: number
+	/** Raw size facts, summed: [occurrences, chars, extra]. */
+	size: [number, number, number]
+	/** JSON types seen (TYPE_BIT bits, combined). */
+	types: number
 }
 export interface EndpointReport {
 	responses: number
 	inventoried: number
+	/** Responses walked for size facts. */
+	sized: number
+	/** [responses, chars] whose text was available. */
+	body: [number, number]
+	/** [responses, encoded, decoded] from Resource Timing. */
+	wire: [number, number, number]
+	/** [responses, chars] of filtered responses. */
+	filtered: [number, number]
 	paths: Record<string, PathReport>
 }
 export type Report = Record<string, EndpointReport>
@@ -141,12 +153,31 @@ export function mergeBatches(batches: readonly Batch[]): Report {
 	const out: Report = {}
 	for (const b of batches) {
 		for (const e of b.endpoints) {
-			const r = out[e.key] ?? { responses: 0, inventoried: 0, paths: {} }
+			const r: EndpointReport = out[e.key] ?? {
+				responses: 0,
+				inventoried: 0,
+				sized: 0,
+				body: [0, 0],
+				wire: [0, 0, 0],
+				filtered: [0, 0],
+				paths: {},
+			}
 			out[e.key] = r
 			r.responses += e.responses ?? 0
 			r.inventoried += e.inventoried ?? 0
+			r.sized += e.sized ?? 0
+			if (e.body) r.body = [r.body[0] + e.body[0], r.body[1] + e.body[1]]
+			if (e.wire) r.wire = [r.wire[0] + e.wire[0], r.wire[1] + e.wire[1], r.wire[2] + e.wire[2]]
+			if (e.filtered) r.filtered = [r.filtered[0] + e.filtered[0], r.filtered[1] + e.filtered[1]]
 			const p = (path: string): PathReport => {
-				const entry = r.paths[path] ?? { any: 0, direct: 0, bulk: 0, present: 0 }
+				const entry = r.paths[path] ?? {
+					any: 0,
+					direct: 0,
+					bulk: 0,
+					present: 0,
+					size: [0, 0, 0],
+					types: 0,
+				}
 				r.paths[path] = entry
 				return entry
 			}
@@ -157,6 +188,13 @@ export function mergeBatches(batches: readonly Batch[]): Report {
 				entry.bulk += bulk
 			}
 			for (const [i, count] of e.present ?? []) p(b.paths[i]!).present += count
+			for (const [i, bits] of e.types ?? []) p(b.paths[i]!).types |= bits
+			for (const [i, n, chars, extra = 0] of e.sizes ?? []) {
+				const size = p(b.paths[i]!).size
+				size[0] += n
+				size[1] += chars
+				size[2] += extra
+			}
 		}
 	}
 	return out

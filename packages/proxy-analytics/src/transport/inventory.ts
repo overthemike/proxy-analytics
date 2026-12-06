@@ -1,11 +1,51 @@
-import { collectPaths, type PathConfig } from '../tracker/paths'
+import { inventoryPaths, type PathConfig, type SizeFacts } from '../tracker/paths'
 
-/** endpoint → responses inventoried + path → responses containing it */
-export type InventorySnapshot = Map<string, { inventoried: number; present: Map<string, number> }>
+/** What the inventory saw of one endpoint in a window. */
+export interface EndpointInventory {
+	/** Responses inventoried (the denominator for `present`). */
+	inventoried: number
+	/** path → responses containing it */
+	present: Map<string, number>
+	/** path → JSON types seen there (TYPE_BIT bits, combined) */
+	types: Map<string, number>
+	/** path → raw size facts, summed over measured responses */
+	sizes: Map<string, SizeFacts>
+	/**
+	 * Counters, summed (an array so they merge in one loop):
+	 * [measured, bodies, bodyChars, timed, encoded, decoded, filtered, filteredChars]
+	 *   measured            responses walked for size facts (inventoried, not filtered)
+	 *   bodies, bodyChars   of those, the ones whose text was available, and its length
+	 *   timed, en/decoded   responses with Resource Timing sizes, and their body bytes
+	 *   filtered, …Chars    responses the edge proxy filtered, and their length as received
+	 */
+	totals: number[]
+}
+
+/** endpoint → what the inventory saw of it */
+export type InventorySnapshot = Map<string, EndpointInventory>
+
+/** What the engine knows about a response besides its body. */
+export interface OfferInfo {
+	/** The edge proxy removed fields: its placeholders aren't real sizes, so it isn't measured. */
+	readonly filtered: boolean
+	/** Collect size facts for this response (inventory.sizes is on and it isn't filtered). */
+	readonly measure: boolean
+	/** Body length as received, when the text was available. */
+	readonly bodyLength: number | undefined
+	/** [encodedBodySize, decodedBodySize] from Resource Timing, when the browser exposes them. */
+	readonly wire: readonly [encoded: number, decoded: number] | undefined
+}
+
+/** What a walk found, on this thread or in the worker. */
+export interface Found {
+	readonly paths: Iterable<string>
+	readonly types: ReadonlyMap<string, number>
+	readonly sizes: ReadonlyMap<string, SizeFacts> | undefined
+}
 
 export interface Inventory {
 	/** Offer a response for inventory. `text` is used when a worker can parse it off-thread. */
-	offer(endpoint: string, text: string | undefined, data: unknown): void
+	offer(endpoint: string, text: string | undefined, data: unknown, info: OfferInfo): void
 	/** Collect and reset everything inventoried so far. */
 	drain(): Promise<InventorySnapshot>
 	/** Synchronous variant for page unload; may omit work still in flight elsewhere. */
@@ -13,33 +53,79 @@ export interface Inventory {
 	dispose(): void
 }
 
+const entryOf = (snapshot: InventorySnapshot, endpoint: string): EndpointInventory => {
+	let entry = snapshot.get(endpoint)
+	if (entry === undefined) {
+		entry = {
+			inventoried: 0,
+			present: new Map(),
+			types: new Map(),
+			sizes: new Map(),
+			totals: [0, 0, 0, 0, 0, 0, 0, 0],
+		}
+		snapshot.set(endpoint, entry)
+	}
+	return entry
+}
+
+const addTypes = (into: Map<string, number>, from: Iterable<readonly [string, number]>) => {
+	for (const [path, bits] of from) into.set(path, (into.get(path) ?? 0) | bits)
+}
+
+const addFacts = (into: Map<string, SizeFacts>, from: Iterable<readonly [string, SizeFacts]>) => {
+	for (const [path, [n, chars, extra]] of from) {
+		const facts = into.get(path)
+		if (facts === undefined) into.set(path, [n, chars, extra])
+		else {
+			facts[0] += n
+			facts[1] += chars
+			facts[2] += extra
+		}
+	}
+}
+
 export function mergeInto(target: InventorySnapshot, source: InventorySnapshot): InventorySnapshot {
 	for (const [endpoint, entry] of source) {
-		let into = target.get(endpoint)
-		if (into === undefined) {
-			into = { inventoried: 0, present: new Map() }
-			target.set(endpoint, into)
-		}
+		const into = entryOf(target, endpoint)
 		into.inventoried += entry.inventoried
-		for (const [path, count] of entry.present) {
+		for (const [path, count] of entry.present)
 			into.present.set(path, (into.present.get(path) ?? 0) + count)
-		}
+		addTypes(into.types, entry.types)
+		addFacts(into.sizes, entry.sizes)
+		for (let i = 0; i < into.totals.length; i++) into.totals[i]! += entry.totals[i] ?? 0
 	}
 	return target
 }
 
-export function addPaths(
+/** Adds one inventoried response. */
+export function record(
 	snapshot: InventorySnapshot,
 	endpoint: string,
-	paths: Iterable<string>,
+	found: Found,
+	info: OfferInfo,
 ): void {
-	let entry = snapshot.get(endpoint)
-	if (entry === undefined) {
-		entry = { inventoried: 0, present: new Map() }
-		snapshot.set(endpoint, entry)
-	}
+	const entry = entryOf(snapshot, endpoint)
+	const t = entry.totals
 	entry.inventoried++
-	for (const path of paths) entry.present.set(path, (entry.present.get(path) ?? 0) + 1)
+	for (const path of found.paths) entry.present.set(path, (entry.present.get(path) ?? 0) + 1)
+	addTypes(entry.types, found.types)
+	if (info.measure && found.sizes !== undefined) {
+		t[0]!++
+		addFacts(entry.sizes, found.sizes)
+		if (info.bodyLength !== undefined) {
+			t[1]!++
+			t[2]! += info.bodyLength
+		}
+	}
+	if (info.wire !== undefined) {
+		t[3]!++
+		t[4]! += info.wire[0]
+		t[5]! += info.wire[1]
+	}
+	if (info.filtered && info.bodyLength !== undefined) {
+		t[6]!++
+		t[7]! += info.bodyLength
+	}
 }
 
 type IdleScheduler = (fn: () => void) => void
@@ -73,17 +159,18 @@ export function createMainInventory(
 	raw: (value: object) => object,
 ): Inventory {
 	let snapshot: InventorySnapshot = new Map()
-	let queue: Array<{ endpoint: string; data: unknown }> = []
+	let queue: Array<{ endpoint: string; data: unknown; info: OfferInfo }> = []
 	let scheduled = false
 
 	const process = (budgetMs: number) => {
 		const start = Date.now()
 		while (queue.length > 0) {
 			const item = queue.shift()!
-			addPaths(
+			record(
 				snapshot,
 				item.endpoint,
-				collectPaths(item.data, config, maxArrayItems, new Set(), raw),
+				inventoryPaths(item.data, config, maxArrayItems, item.info.measure, raw),
+				item.info,
 			)
 			if (Date.now() - start > budgetMs) break
 		}
@@ -102,10 +189,10 @@ export function createMainInventory(
 	}
 
 	return {
-		offer(endpoint, _text, data) {
+		offer(endpoint, _text, data, info) {
 			if (typeof data !== 'object' || data === null) return
 			if (queue.length >= MAX_QUEUE) return
-			queue.push({ endpoint, data })
+			queue.push({ endpoint, data, info })
 			schedule()
 		},
 		async drain() {

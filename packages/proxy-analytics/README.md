@@ -41,8 +41,10 @@ install({
 That's it. Use your app normally; counts are flushed every 10 seconds and when
 the page is hidden.
 
-For local testing, this repo ships a reference collector with a dashboard; see
-the [workspace README](../../README.md).
+For local testing, this repo ships a reference collector with a batch inspector
+that shows exactly what the SDK sends; see the [workspace README](../../README.md).
+The field-usage report itself is the hosted dashboard at
+[proxyanalytics.dev](https://proxyanalytics.dev).
 
 ## Choosing what to track: `apis` and `ignore`
 
@@ -98,8 +100,8 @@ is _direct_. Reads that happen while something walks every key of an object
 (spread, `Object.assign`, `Object.entries`, `JSON.stringify`, deep-equal checks,
 structural sharing in query caches, store copies) are _bulk_. Bulk usually means
 the data was passed along rather than displayed, but it still matters: an
-object that's sent back in a PUT is "used" even if nothing renders it. The
-dashboard lets you count bulk reads as used or not.
+object that's sent back in a PUT is "used" even if nothing renders it. Batches
+count the two separately, so a report can treat bulk reads as used or not.
 
 **Inventory.** To show fields that are _never_ read, each response's shape is
 inventoried (which paths exist), in a web worker when possible. The report
@@ -254,7 +256,7 @@ install({
 	trackErrors: false, // also track non-2xx JSON responses
 	allowFiltering: true, // ask proxy-analytics-edge for filtered responses (Accept token on GETs to apis)
 	intercept: { fetch: true, xhr: true, jsonParse: true, cloneSafety: true },
-	inventory: { sampleRate: 1, maxArrayItems: 100 },
+	inventory: { sampleRate: 1, maxArrayItems: 100, sizes: true }, // sizes: raw size facts per field and response
 	paths: { dynamicKeys: DEFAULT_DYNAMIC_KEYS, maxKeysPerObject: 256, maxDepth: 32 },
 	worker: true, // true | false | URL of self-hosted dist/worker.js | () => Worker
 	baseUrl, // resolve relative apis outside browsers
@@ -355,11 +357,29 @@ preflight), via `sendBeacon` on page hide:
 			"responses": 3, // responses tracked in this window
 			"reads": [[0, 3, 3, 0], [2, 3, 3, 0]], // [pathIndex, any, direct, bulk]
 			"inventoried": 3,
-			"present": [[0, 3], [1, 3], [2, 3]] // [pathIndex, responsesContaining]
+			"present": [[0, 3], [1, 3], [2, 3]], // [pathIndex, responsesContaining]
+			"types": [[0, 32], [1, 16], [2, 9]], // [pathIndex, JSON types seen]: see below
+			"sized": 3, // responses walked for size facts: inventoried, not filtered by the edge proxy
+			"sizes": [[2, 3, 120], [1, 9, 0, 9]], // [pathIndex, occurrences, chars, extra?]: see below
+			"body": [3, 2412], // [responses, chars]: body length, where the text was available
+			"wire": [3, 610, 2412], // [responses, encoded, decoded] from Resource Timing, when exposed
+			"filtered": [1, 803] // [responses, chars as received] of filtered responses
 		}
 	]
 }
 ```
+
+`types` are bits, combined over the inventoried responses: string 1, number 2,
+boolean 4, null 8, object 16, array 32 (so 9 is "string or null").
+
+`sizes` are raw facts, summed over the `sized` responses, for every path:
+`occurrences` (values seen there; for `[*]`, elements walked), `chars` (JSON
+characters of values without children: primitives, strings with their quotes,
+and empty `{}`/`[]`) and, for `[*]` paths, the elements present (walked or
+not), or for `{*}` paths, the characters of the collapsed keys. That's enough
+to rebuild the JSON size of any field, object or response; the SDK doesn't do
+that itself. `sizes`, `body`, `wire` and `filtered` are left out when there's
+nothing to report.
 
 ## Performance
 
@@ -379,7 +399,7 @@ How it stays cheap:
 - Each path is interned once.
 - Repeat reads hit a one-entry cache (a pointer compare).
 - `JSON.stringify` bypasses the traps entirely.
-- Field inventory happens in a worker.
+- Field inventory, size facts included, happens in a worker.
 
 `sampleRate` is the main lever in production.
 
@@ -389,7 +409,8 @@ How it stays cheap:
 - **Same-task ambiguity.** A targeted read in the same synchronous task as a full walk of the same object (e.g. inside an Immer recipe that copies that object) can be folded into the bulk walk.
 - **Untracked body paths.** `Response#body` streams, `arrayBuffer()` and `blob()` aren't tracked. Neither are WebSocket messages, unless you use `track()`.
 - **Descriptor-based copies.** Code that copies via raw property descriptors (`Object.getOwnPropertyDescriptors` + `defineProperties`) gets untracked children and records nothing, so a field read only through such a copy can show as never read. Structured clones (`structuredClone`, `postMessage`, IndexedDB writes, history state) are recorded as bulk reads of everything cloned.
-- **Inventory caps.** Inventory walks at most `maxArrayItems` elements per array, and objects with more than `maxKeysPerObject` keys collapse the overflow to `{*}`.
+- **Inventory caps.** Inventory walks at most `maxArrayItems` elements per array, and objects with more than `maxKeysPerObject` keys collapse the overflow to `{*}`. Sizes of the elements it skips are estimated from the ones it walked.
+- **Size facts are character counts.** Strings count UTF-16 units, so non-ASCII text and escaped characters come out a little low, and whitespace in pretty-printed bodies only shows in `body`. Only walked array elements have facts (`maxArrayItems`). Compressed sizes come from Resource Timing, which cross-origin APIs only expose when they send `Timing-Allow-Origin`.
 - **Early-captured `fetch`.** Clients that captured `fetch` before `install()` ran bypass it. Install first.
 - **No other consumers.** Only this frontend's reads are visible. Other consumers of the same API aren't.
 

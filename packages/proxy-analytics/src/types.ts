@@ -75,6 +75,13 @@ export interface ProxyAnalyticsOptions {
 		sampleRate?: number
 		/** Array elements walked per array when inventorying. Default `100`. */
 		maxArrayItems?: number
+		/**
+		 * Measure how many bytes each field takes, and each response's size, so
+		 * the dashboard can show what never-read fields cost. Runs with the
+		 * inventory (in the worker by default) and adds a few percent to it.
+		 * Default `true`.
+		 */
+		sizes?: boolean
 	}
 	/** Path normalisation. */
 	paths?: {
@@ -189,6 +196,28 @@ export type ReadTuple = [path: number, any: number, direct: number, bulk: number
 /** [pathIndex, responsesContainingPath] */
 export type PresenceTuple = [path: number, count: number]
 
+/**
+ * [pathIndex, types]: JSON types seen at the path in the inventoried
+ * responses, one bit each: string 1, number 2, boolean 4, null 8, object 16,
+ * array 32 (so 9 is "string or null").
+ */
+export type TypeTuple = [path: number, types: number]
+
+/**
+ * Raw size facts for one path, summed over the measured responses (`sized`):
+ * [pathIndex, occurrences, chars] or [pathIndex, occurrences, chars, extra].
+ *   occurrences  values seen at the path (for `[*]`: array elements walked)
+ *   chars        JSON characters of values without children: primitives
+ *                (strings with quotes) and empty `{}` / `[]`
+ *   extra        for `[*]`: elements present, walked or not; for `{*}`: JSON
+ *                characters of the collapsed keys. Left off when 0.
+ * Sizes of objects, arrays and whole responses follow from these; the SDK
+ * doesn't compute them.
+ */
+export type SizeTuple =
+	| [path: number, occurrences: number, chars: number]
+	| [path: number, occurrences: number, chars: number, extra: number]
+
 export interface EndpointBatch {
 	/** Endpoint key, e.g. `GET /api/products/:id`. */
 	key: string
@@ -198,6 +227,16 @@ export interface EndpointBatch {
 	/** Responses inventoried in this window (the denominator for `present`). */
 	inventoried?: number
 	present?: PresenceTuple[]
+	types?: TypeTuple[]
+	/** Responses walked for size facts: inventoried, not filtered (the denominator for `sizes`). */
+	sized?: number
+	sizes?: SizeTuple[]
+	/** [responses, chars]: of the `sized` responses, those whose text was available, and its length summed. */
+	body?: [responses: number, chars: number]
+	/** [responses, encodedBytes, decodedBytes] from Resource Timing, where the browser exposes them. */
+	wire?: [responses: number, encoded: number, decoded: number]
+	/** [responses, chars] of responses the edge proxy filtered, their length as received. */
+	filtered?: [responses: number, chars: number]
 }
 
 export interface Batch {

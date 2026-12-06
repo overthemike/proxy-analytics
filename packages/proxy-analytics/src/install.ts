@@ -166,6 +166,7 @@ export function install(options: ProxyAnalyticsOptions): ProxyAnalytics {
 		tracker,
 		inventory,
 		inventorySampleRate: options.inventory?.sampleRate ?? 1,
+		inventorySizes: options.inventory?.sizes ?? true,
 		trackErrors: options.trackErrors ?? false,
 		allowFiltering: options.allowFiltering ?? true,
 		responseSampleRate,
@@ -190,7 +191,12 @@ export function install(options: ProxyAnalyticsOptions): ProxyAnalytics {
 		const reads = takeReads(engine.stats.values(), table)
 		const inv = unload ? inventory.drainSync() : await inventory.drain()
 		// Collectors scale counts by `rate`: both sampling stages apply.
-		let batch: Batch | undefined = buildBatch(sessionId, sampleRate * responseSampleRate, reads, inv)
+		let batch: Batch | undefined = buildBatch(
+			sessionId,
+			sampleRate * responseSampleRate,
+			reads,
+			inv,
+		)
 		if (batch === undefined) return
 		batch = plugins.onBatch(batch)
 		if (batch === undefined || send === undefined) return

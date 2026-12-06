@@ -6,7 +6,7 @@ response does the frontend actually read?
 | Package                                                | What it is                                                                                                                                                     |
 | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`packages/proxy-analytics`](packages/proxy-analytics) | The client library: tracking proxies, fetch/XHR/JSON.parse interception, batching, plugins. **Start with its [README](packages/proxy-analytics/README.md).**   |
-| [`apps/collector`](apps/collector)                     | Reference collector: receives batches, aggregates in memory (optional JSON file persistence), serves a per-field dashboard. For local testing, not production. |
+| [`apps/collector`](apps/collector)                     | Reference collector: receives batches, aggregates in memory (optional JSON file persistence), serves a batch inspector (raw counts and recent batches). For local testing, not production. |
 | [`apps/demo`](apps/demo)                               | A small storefront (vanilla TypeScript, no framework) plus a deliberately over-fetching REST API, wired to the collector.                                      |
 
 ## Requirements
@@ -27,25 +27,27 @@ pnpm demo
 This starts:
 
 - **Demo store:** http://localhost:5173/
-- **Dashboard:** http://127.0.0.1:4100/
+- **Batch inspector:** http://127.0.0.1:4100/
 
 Browse the store, open products, add to cart, and switch the "HTTP client"
 chips (fetch / axios / ky) to exercise every interception path. Counts flush
-every 3 seconds, or press "Flush now". Then open the dashboard:
+every 3 seconds, or press "Flush now". Then open the batch inspector, which
+shows what the SDK sent:
 
-- The left column lists endpoints with "N/M fields unused".
-- Selecting one shows every field with its counts:
-  - **Present in:** how many inventoried responses contained the field.
-  - **Read in:** how many of those responses read it, with a bar.
-  - **Direct / Bulk:** targeted reads vs reads during spreads, `JSON.stringify` and store copies.
-- Filters: All / Never read / Bulk only / Read. Toggle whether bulk reads count as "used".
+- **Totals:** per endpoint, every field with its raw counts: responses that
+  contained it (present) and responses that read it (any, direct, bulk).
+- **Batches:** the last 20 batches exactly as received.
+
+It doesn't interpret the counts. For the field-usage report (never-read fields,
+history, sizes, edge filtering), use the hosted dashboard at
+[proxyanalytics.dev](https://proxyanalytics.dev).
 
 Things to try:
 
-- **Copy JSON** in a product drawer runs `JSON.stringify` on the product.
-  Its fields jump to "bulk only". Untick "count bulk reads as used" to hide that.
+- **Copy JSON** in a product drawer runs `JSON.stringify` on the product: its
+  fields get bulk reads, not direct ones.
 - `/api/auth/session` is fetched on every load but is listed in `ignore`, so it
-  never appears on the dashboard. Neither do images or the collector itself.
+  never appears in a batch. Neither do images or the collector itself.
 - `/api/me` returns 32 fields; the header reads 4 of them.
 
 To persist collected data between runs: `COLLECTOR_DATA=./data.json pnpm demo`.
@@ -67,7 +69,7 @@ pnpm check:browser   # drives the running demo in headless Chrome (needs `pnpm d
 
 `check:browser` uses `playwright-core` with your installed Chrome
 (`CHROME_PATH=/path/to/chrome` to override). Set `SCREENSHOTS=./shots` to save
-screenshots of the store and dashboard.
+screenshots of the store and the batch inspector.
 
 ### Library layout
 
@@ -94,7 +96,7 @@ part of the wire format, so renaming before publishing is a quick find-and-repla
 
 - `tests/integration/libraries.test.ts`: TanStack Query, ky, axios (fetch),
   Immer, Redux Toolkit, Zustand, Valtio. Each test checks two things: that
-  nothing breaks, and what the dashboard would report.
+  nothing breaks, and what the counts come out as.
 - `tests/integration/browser-libs.test.tsx`: SWR + React rendering (asserts the
   exact rendered fields) and axios over XHR, under jsdom.
 - `tests/worker.test.ts`: runs the real bundled worker script in a `vm` context.

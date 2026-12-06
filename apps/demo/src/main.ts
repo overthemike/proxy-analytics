@@ -37,7 +37,7 @@ async function loadHeader() {
 		h('span', { className: 'tier' }, me.loyalty.tier),
 	)
 	await refreshCart()
-	// Ignored endpoint: passes straight through, never shows up on the dashboard.
+	// Ignored endpoint: passes straight through, never shows up in a batch.
 	await fetch('/api/auth/session').then((r) => r.json())
 }
 

@@ -183,6 +183,141 @@ export function createPathTable(config: PathConfig): PathTable {
 // ---------------------------------------------------------------------------
 
 /**
+ * Raw size facts for one path, summed over every value seen at it:
+ * [occurrences, chars, extra].
+ *   occurrences  values at the path (for `[*]`: array elements walked)
+ *   chars        JSON characters of values without children: primitives
+ *                (strings with their quotes) and empty `{}` / `[]`
+ *   extra        for `[*]`: elements present, walked or not; for `{*}`:
+ *                JSON characters of the keys (with quotes); otherwise 0
+ * The dashboard rebuilds sizes from these; the SDK does no modelling.
+ */
+export type SizeFacts = [occurrences: number, chars: number, extra: number]
+
+/**
+ * JSON types seen at a path, one bit each, combined with OR:
+ * string 1, number 2, boolean 4, null 8, object 16, array 32.
+ */
+export const TYPE_BIT = {
+	string: 1,
+	number: 2,
+	boolean: 4,
+	null: 8,
+	object: 16,
+	array: 32,
+} as const
+
+const PRIMITIVE_BIT: Readonly<Record<string, number>> = { string: 1, number: 2, boolean: 4 }
+/** The TYPE_BIT of a JSON value (written without the table, so the walk stays small). */
+const typeBit = (value: unknown): number =>
+	value === null ? 8 : Array.isArray(value) ? 32 : (PRIMITIVE_BIT[typeof value] ?? 16)
+
+/** What one inventory walk found. */
+export interface PathInventory {
+	/** Every normalised path present, once each however many array elements hold it. */
+	readonly paths: Set<string>
+	/** path → JSON types seen there (TYPE_BIT, combined). Part of the shape, so always collected. */
+	readonly types: Map<string, number>
+	/** When measured: raw size facts per path (see SizeFacts). */
+	readonly sizes: Map<string, SizeFacts> | undefined
+}
+
+/** JSON characters of a value without children (strings count UTF-16 units and skip escapes). */
+export const leafChars = (value: unknown): number =>
+	typeof value === 'string'
+		? value.length + 2
+		: typeof value === 'number'
+			? Number.isFinite(value)
+				? String(value).length
+				: 4 // serialized as null
+			: typeof value === 'boolean'
+				? value
+					? 4
+					: 5
+				: 4 // null
+
+/**
+ * Walks `data` once, listing every normalised path present and, with
+ * `measure`, raw size facts for each. Runs in the worker or in idle time on
+ * the main thread.
+ */
+export function inventoryPaths(
+	data: unknown,
+	config: PathConfig,
+	maxArrayItems: number,
+	measure: boolean,
+	/** Resolves tracking proxies to raw data so the walk never triggers traps. */
+	raw: (value: object) => object = (value) => value,
+	out: Set<string> = new Set(),
+): PathInventory {
+	// Named-key count per path, mirroring PathTable's overflow cap. (Which keys
+	// overflow can differ from the main thread when an object has more than
+	// `maxKeysPerObject` keys, because reads and enumeration happen in different
+	// orders; that only affects pathological objects.)
+	const named = new Map<string, Set<string>>()
+	const types = new Map<string, number>()
+	const sizes = measure ? new Map<string, SizeFacts>() : undefined
+	const note = (path: string, chars: number, extra: number) => {
+		if (sizes === undefined || path === '') return
+		const facts = sizes.get(path)
+		if (facts === undefined) sizes.set(path, [1, chars, extra])
+		else {
+			facts[0]++
+			facts[1] += chars
+			facts[2] += extra
+		}
+	}
+	const walk = (input: unknown, path: string, depth: number, keyChars: number) => {
+		const value = input !== null && typeof input === 'object' ? raw(input) : input
+		if (path !== '') types.set(path, (types.get(path) ?? 0) | typeBit(value))
+		if (value === null || typeof value !== 'object') return note(path, leafChars(value), keyChars)
+		if (depth >= config.maxDepth) return note(path, 0, keyChars)
+		if (Array.isArray(value)) {
+			note(path, value.length === 0 ? 2 : 0, keyChars)
+			if (value.length === 0) return
+			const childPath = joinStar(path)
+			out.add(childPath)
+			const n = Math.min(value.length, maxArrayItems)
+			for (let i = 0; i < n; i++) walk(value[i], childPath, depth + 1, 0)
+			// Elements present, walked or not: the dashboard scales from walked to present.
+			const facts = sizes?.get(childPath)
+			if (facts !== undefined) facts[2] += value.length
+			return
+		}
+		const record = value as Record<string, unknown>
+		let keys = 0
+		for (const key in record) {
+			if (!Object.hasOwn(record, key)) continue
+			keys++
+			let childPath: string
+			let dynamic = isDynamicKey(key, config.dynamicKeys)
+			if (dynamic) {
+				childPath = joinDynamic(path)
+			} else {
+				let seen = named.get(path)
+				if (seen === undefined) {
+					seen = new Set()
+					named.set(path, seen)
+				}
+				if (seen.has(key) || seen.size < config.maxKeysPerObject) {
+					seen.add(key)
+					childPath = joinKey(path, key)
+				} else {
+					childPath = joinDynamic(path)
+					dynamic = true
+				}
+			}
+			out.add(childPath)
+			// A collapsed key's name isn't in the path, so its length is kept here.
+			walk(record[key], childPath, depth + 1, dynamic ? key.length + 2 : 0)
+		}
+		note(path, keys === 0 ? 2 : 0, keyChars)
+	}
+	walk(data, '', 0, 0)
+	return { paths: out, types, sizes }
+}
+
+/**
  * Collects every normalised path present in `data`. Each path appears once
  * regardless of how many array elements contain it.
  */
@@ -194,45 +329,5 @@ export function collectPaths(
 	/** Resolves tracking proxies to raw data so the walk never triggers traps. */
 	raw: (value: object) => object = (value) => value,
 ): Set<string> {
-	// Named-key count per path, mirroring PathTable's overflow cap. (Which keys
-	// overflow can differ from the main thread when an object has more than
-	// `maxKeysPerObject` keys, because reads and enumeration happen in different
-	// orders; that only affects pathological objects.)
-	const named = new Map<string, Set<string>>()
-	const walk = (input: unknown, path: string, depth: number) => {
-		if (input === null || typeof input !== 'object' || depth >= config.maxDepth) return
-		const value = raw(input)
-		if (Array.isArray(value)) {
-			if (value.length === 0) return
-			const childPath = joinStar(path)
-			out.add(childPath)
-			const n = Math.min(value.length, maxArrayItems)
-			for (let i = 0; i < n; i++) walk(value[i], childPath, depth + 1)
-			return
-		}
-		const record = value as Record<string, unknown>
-		for (const key in record) {
-			if (!Object.hasOwn(record, key)) continue
-			let childPath: string
-			if (isDynamicKey(key, config.dynamicKeys)) {
-				childPath = joinDynamic(path)
-			} else {
-				let keys = named.get(path)
-				if (keys === undefined) {
-					keys = new Set()
-					named.set(path, keys)
-				}
-				if (keys.has(key) || keys.size < config.maxKeysPerObject) {
-					keys.add(key)
-					childPath = joinKey(path, key)
-				} else {
-					childPath = joinDynamic(path)
-				}
-			}
-			out.add(childPath)
-			walk(record[key], childPath, depth + 1)
-		}
-	}
-	walk(data, '', 0)
-	return out
+	return inventoryPaths(data, config, maxArrayItems, false, raw, out).paths
 }

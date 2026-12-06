@@ -98,7 +98,12 @@ describe('worker inventory at page unload', () => {
 	}
 	const body = { id: 1, name: 'a', vendor: { code: 'x' } }
 	const offer = (inv: ReturnType<typeof make>['inv']) =>
-		inv.offer('GET /api/p', JSON.stringify(body), body)
+		inv.offer('GET /api/p', JSON.stringify(body), body, {
+			filtered: false,
+			measure: true,
+			bodyLength: JSON.stringify(body).length,
+			wire: undefined,
+		})
 	const tick = () => new Promise((r) => setTimeout(r, 0))
 
 	it('keeps responses the worker already processed', async () => {

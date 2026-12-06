@@ -1,5 +1,5 @@
 /**
- * One command for the whole demo: the collector + dashboard on :4100 and the
+ * One command for the whole demo: the collector + batch inspector on :4100 and the
  * storefront (with its REST API) on :5173.
  */
 import { startCollector } from '@proxy-analytics/collector'
@@ -21,7 +21,7 @@ const app = vite.resolvedUrls?.local[0] ?? 'http://localhost:5173/'
 
 console.log(`
   Demo store:  ${app}
-  Dashboard:   ${collector.url}/
+  Inspector:   ${collector.url}/
   API:         ${app}api/products
 `)
 

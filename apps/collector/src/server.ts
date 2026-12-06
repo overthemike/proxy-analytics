@@ -54,9 +54,10 @@ const sendJson = (res: ServerResponse, status: number, body: unknown) => {
 /**
  * Reference collector:
  *   POST /collect       batches (text/plain or application/json)
- *   GET  /api/report    aggregated report
+ *   GET  /api/report    raw counts, summed per endpoint and path
+ *   GET  /api/batches   the last batches as received
  *   POST /api/reset     clear everything
- *   GET  /              dashboard
+ *   GET  /              batch inspector
  */
 export async function startCollector(options: CollectorOptions = {}): Promise<Collector> {
 	const aggregator = createAggregator()
@@ -64,6 +65,8 @@ export async function startCollector(options: CollectorOptions = {}): Promise<Co
 	const log = options.log ?? (() => {})
 	const limit = options.maxBody ?? 1024 * 1024
 	let dirty = false
+	/** The most recent batches as received, newest first, for the inspector. */
+	let recent: Array<{ receivedAt: number; bytes: number; batch: unknown }> = []
 
 	if (options.dataFile !== undefined) {
 		try {
@@ -83,8 +86,10 @@ export async function startCollector(options: CollectorOptions = {}): Promise<Co
 		}
 		if (req.method === 'POST' && url.pathname === '/collect') {
 			let payload: unknown
+			let body = ''
 			try {
-				payload = JSON.parse(await readBody(req, limit))
+				body = await readBody(req, limit)
+				payload = JSON.parse(body)
 			} catch {
 				sendJson(res, 400, { error: 'invalid JSON' })
 				return
@@ -95,6 +100,10 @@ export async function startCollector(options: CollectorOptions = {}): Promise<Co
 				return
 			}
 			aggregator.ingest(batch)
+			recent = [{ receivedAt: Date.now(), bytes: body.length, batch: payload }, ...recent].slice(
+				0,
+				20,
+			)
 			dirty = true
 			log(`batch from ${batch.sid.slice(0, 8)}: ${batch.endpoints.length} endpoint(s)`)
 			res.writeHead(204).end()
@@ -104,8 +113,13 @@ export async function startCollector(options: CollectorOptions = {}): Promise<Co
 			sendJson(res, 200, aggregator.report())
 			return
 		}
+		if (req.method === 'GET' && url.pathname === '/api/batches') {
+			sendJson(res, 200, recent)
+			return
+		}
 		if (req.method === 'POST' && url.pathname === '/api/reset') {
 			aggregator.reset()
+			recent = []
 			dirty = true
 			sendJson(res, 200, { ok: true })
 			return

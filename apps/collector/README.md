@@ -1,6 +1,6 @@
 # @proxy-analytics/collector
 
-Reference collector and dashboard for `proxy-analytics`. In-memory, single
+Reference collector and batch inspector for `proxy-analytics`. In-memory, single
 process, no auth: meant for local testing and as a reference for the wire
 format, not for production.
 
@@ -12,9 +12,10 @@ pnpm collector -- --port 4200 --host 0.0.0.0 --data ./data.json
 | Route             |                                                                                 |
 | ----------------- | ------------------------------------------------------------------------------- |
 | `POST /collect`   | batches (`text/plain` or `application/json`, validated against payload v1)      |
-| `GET /api/report` | aggregated report: endpoints → fields with present / any / direct / bulk counts |
+| `GET /api/report` | raw counts summed per endpoint → field: present / any / direct / bulk           |
+| `GET /api/batches`| the last 20 batches as received                                                 |
 | `POST /api/reset` | clear everything                                                                |
-| `GET /`           | dashboard                                                                       |
+| `GET /`           | batch inspector: the counts and the batches, uninterpreted                      |
 
 Programmatic use (the demo does this):
 

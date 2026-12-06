@@ -1,7 +1,13 @@
-import { serializePathConfig, type PathConfig } from '../tracker/paths'
+import { serializePathConfig, type PathConfig, type SizeFacts } from '../tracker/paths'
 import type { FromWorker, ToWorker } from '../worker/protocol'
 import { WORKER_SOURCE } from '../worker/source.generated'
-import { addPaths, type Inventory, type InventorySnapshot, mergeInto } from './inventory'
+import {
+	type Inventory,
+	type InventorySnapshot,
+	mergeInto,
+	type OfferInfo,
+	record,
+} from './inventory'
 
 export type WorkerOption = true | string | URL | (() => Worker)
 
@@ -56,7 +62,7 @@ export function createWorkerInventory(
 	let failed = false
 	let nextId = 1
 	let done: InventorySnapshot = new Map()
-	const pending = new Map<number, { endpoint: string; data: unknown }>()
+	const pending = new Map<number, { endpoint: string; data: unknown; info: OfferInfo }>()
 	let idle: Array<() => void> = []
 
 	const wake = () => {
@@ -66,7 +72,8 @@ export function createWorkerInventory(
 	}
 	/** Hands every body still in the worker to the main-thread fallback. */
 	const takeOver = () => {
-		for (const { endpoint, data } of pending.values()) fallback.offer(endpoint, undefined, data)
+		for (const { endpoint, data, info } of pending.values())
+			fallback.offer(endpoint, undefined, data, info)
 		pending.clear()
 		wake()
 	}
@@ -93,7 +100,20 @@ export function createWorkerInventory(
 		const item = pending.get(msg.id)
 		if (item === undefined) return // already taken over (unload, timeout): don't count twice
 		pending.delete(msg.id)
-		if (msg.paths !== null) addPaths(done, item.endpoint, msg.paths)
+		if (msg.paths !== null) {
+			const { paths, sizes: flat, types: bits = [] } = msg
+			const sizes =
+				flat === undefined
+					? undefined
+					: new Map(
+							paths.map((p, i): [string, SizeFacts] => [
+								p,
+								[flat[3 * i]!, flat[3 * i + 1]!, flat[3 * i + 2]!],
+							]),
+						)
+			const types = new Map(paths.map((p, i): [string, number] => [p, bits[i] ?? 0]))
+			record(done, item.endpoint, { paths, types, sizes }, item.info)
+		}
 		if (pending.size === 0) wake()
 	})
 
@@ -115,15 +135,15 @@ export function createWorkerInventory(
 	}
 
 	return {
-		offer(endpoint, text, data) {
+		offer(endpoint, text, data, info) {
 			if (failed || text === undefined || pending.size >= MAX_PENDING) {
-				fallback.offer(endpoint, text, data)
+				fallback.offer(endpoint, text, data, info)
 				return
 			}
 			const id = nextId++
-			pending.set(id, { endpoint, data })
+			pending.set(id, { endpoint, data, info })
 			try {
-				worker.postMessage({ t: 'body', id, text } satisfies ToWorker)
+				worker.postMessage({ t: 'body', id, text, measure: info.measure } satisfies ToWorker)
 			} catch (error) {
 				fail(error) // takes this body over too
 			}

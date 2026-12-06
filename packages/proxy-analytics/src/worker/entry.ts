@@ -5,7 +5,7 @@
  * main thread never pays for a second JSON.parse. Results go straight back
  * (see protocol.ts): the worker holds nothing that an unload could lose.
  */
-import { collectPaths, deserializePathConfig, type PathConfig } from '../tracker/paths'
+import { deserializePathConfig, inventoryPaths, type PathConfig } from '../tracker/paths'
 import type { FromWorker, ToWorker } from './protocol'
 
 interface WorkerScope {
@@ -27,14 +27,24 @@ scope.onmessage = (event) => {
 		return
 	}
 	if (msg.t === 'body') {
-		let paths: string[] | null = null
-		if (config !== undefined) {
-			try {
-				paths = [...collectPaths(JSON.parse(msg.text), config, maxArrayItems)]
-			} catch {
-				paths = null
-			}
+		if (config === undefined) {
+			scope.postMessage({ t: 'paths', id: msg.id, paths: null })
+			return
 		}
-		scope.postMessage({ t: 'paths', id: msg.id, paths })
+		try {
+			const found = inventoryPaths(JSON.parse(msg.text), config, maxArrayItems, msg.measure)
+			const paths = [...found.paths]
+			const types = paths.map((p) => found.types.get(p) ?? 0)
+			const sizes = found.sizes
+			scope.postMessage({
+				t: 'paths',
+				id: msg.id,
+				paths,
+				types,
+				sizes: sizes === undefined ? undefined : paths.flatMap((p) => sizes.get(p) ?? [0, 0, 0]),
+			})
+		} catch {
+			scope.postMessage({ t: 'paths', id: msg.id, paths: null })
+		}
 	}
 }

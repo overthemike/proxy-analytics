@@ -94,14 +94,13 @@ const report = (await (await fetch(`${COLLECTOR}/api/report`)).json()) as Report
 if (SHOTS) {
 	const dash = await browser.newPage({ viewport: { width: 1400, height: 1000 } })
 	await dash.goto(`${COLLECTOR}/`)
-	await dash.waitForSelector('.ep')
-	await dash.locator('.ep', { hasText: 'GET /api/products' }).first().click()
+	await dash.waitForSelector('table')
+	await dash.selectOption('#endpoint', 'GET /api/products')
 	await dash.waitForTimeout(300)
-	await dash.screenshot({ path: `${SHOTS}/dashboard.png`, fullPage: false })
-	await dash.locator('.ep', { hasText: '/api/products/:id' }).first().click()
-	await dash.getByRole('button', { name: 'Never read' }).click()
+	await dash.screenshot({ path: `${SHOTS}/inspector-totals.png`, fullPage: false })
+	await dash.click('#t-batches')
 	await dash.waitForTimeout(300)
-	await dash.screenshot({ path: `${SHOTS}/dashboard-unused.png`, fullPage: false })
+	await dash.screenshot({ path: `${SHOTS}/inspector-batches.png`, fullPage: false })
 }
 await browser.close()
 

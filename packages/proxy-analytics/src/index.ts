@@ -11,6 +11,8 @@ export type {
 	FirstReadEvent,
 	PluginApi,
 	PresenceTuple,
+	SizeTuple,
+	TypeTuple,
 	ProxyAnalytics,
 	ProxyAnalyticsOptions,
 	ProxyAnalyticsPlugin,
