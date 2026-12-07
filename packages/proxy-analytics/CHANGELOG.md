@@ -1,5 +1,11 @@
 # proxy-analytics
 
+## 0.4.0
+
+### Minor Changes
+
+- 412c9d4: Add `analytics.fetch`, a tracking `fetch` that needs no patching: use it directly or hand it to any client that takes a custom fetch (supabase-js, ky, openapi-fetch, tRPC). `intercept: false` installs no global patches at all, for apps that track only through `analytics.fetch` and `track()`.
+
 ## 0.3.1
 
 ### Patch Changes
