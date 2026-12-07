@@ -10,7 +10,7 @@ import {
 import { createEngine } from './engine'
 import { createFence } from './fence'
 import { patchCloneSafety } from './intercept/clone-safety'
-import { patchFetch } from './intercept/fetch'
+import { createFetchTools } from './intercept/fetch'
 import { patchJsonParse } from './intercept/json-parse'
 import { patchXhr } from './intercept/xhr'
 import { createPluginRunner, type ReportError } from './plugins'
@@ -42,6 +42,8 @@ const disabledHandle = (sessionId: string): ProxyAnalytics => ({
 	flush: async () => {},
 	uninstall: () => {},
 	track: (data) => data,
+	// Unsampled: a plain fetch, looked up per call like any other code would.
+	fetch: ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args)) as typeof fetch,
 })
 
 /**
@@ -134,11 +136,14 @@ export function install(options: ProxyAnalyticsOptions): ProxyAnalytics {
 		maxDepth: options.paths?.maxDepth ?? DEFAULT_MAX_DEPTH,
 	}
 	const maxArrayItems = options.inventory?.maxArrayItems ?? DEFAULT_INVENTORY_MAX_ARRAY_ITEMS
+	// `intercept: false` patches nothing: track through `analytics.fetch` (or `track()`) instead.
+	const chosen = options.intercept === false ? undefined : options.intercept
+	const off = options.intercept === false
 	const intercept = {
-		fetch: options.intercept?.fetch ?? true,
-		xhr: options.intercept?.xhr ?? true,
-		jsonParse: options.intercept?.jsonParse ?? true,
-		cloneSafety: options.intercept?.cloneSafety ?? true,
+		fetch: off ? false : (chosen?.fetch ?? true),
+		xhr: off ? false : (chosen?.xhr ?? true),
+		jsonParse: off ? false : (chosen?.jsonParse ?? true),
+		cloneSafety: off ? false : (chosen?.cloneSafety ?? true),
 	}
 
 	const plugins = createPluginRunner(options.plugins ?? [], report)
@@ -179,7 +184,10 @@ export function install(options: ProxyAnalyticsOptions): ProxyAnalytics {
 	const nativeFetch =
 		typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined
 	const restores: Array<() => void> = []
-	if (intercept.fetch) restores.push(patchFetch(engine).restore)
+	// Made before any patching: the tools keep the native Response methods.
+	const fetchTools = createFetchTools(engine)
+	const globalFetch = intercept.fetch ? fetchTools.patchGlobal() : undefined
+	if (globalFetch !== undefined) restores.push(globalFetch.restore)
 	if (intercept.xhr) restores.push(patchXhr(engine))
 	if (intercept.jsonParse) restores.push(patchJsonParse(engine))
 	if (intercept.cloneSafety) restores.push(patchCloneSafety())
@@ -249,11 +257,27 @@ export function install(options: ProxyAnalyticsOptions): ProxyAnalytics {
 	const api: PluginApi = { sessionId, flush, track: manualTrack, unwrap }
 
 	let installed = true
+	/**
+	 * The explicit fetch. It forwards to whatever fetch the page has when it's
+	 * called, so other wrappers (Next.js's, Sentry's) still run. Two exceptions:
+	 * with the global patch on, it goes to the fetch from before the patch (or
+	 * the call would be tracked twice); and if the app assigns it to
+	 * globalThis.fetch, it goes to the fetch from before install.
+	 */
+	const explicitFetch: typeof fetch = fetchTools.wrap(
+		() => {
+			if (globalFetch?.original !== undefined) return globalFetch.original
+			const current = globalThis.fetch
+			return current === explicitFetch && nativeFetch !== undefined ? nativeFetch : current
+		},
+		{ isActive: () => installed, register: globalFetch !== undefined },
+	)
 	const handle: ProxyAnalytics = {
 		enabled: true,
 		sessionId,
 		flush,
 		track: manualTrack,
+		fetch: explicitFetch,
 		uninstall() {
 			if (!installed) return
 			installed = false
