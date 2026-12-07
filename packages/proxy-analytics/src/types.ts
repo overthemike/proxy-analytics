@@ -71,7 +71,9 @@ export interface ProxyAnalyticsOptions {
 	 */
 	placeholder?: (field: RemovedField) => unknown
 	/**
-	 * Which interception points to install. All default to `true`.
+	 * Which interception points to install. All default to `true`; `false`
+	 * installs none, for apps that track only through `analytics.fetch` and
+	 * `track()`.
 	 * - `fetch`: wraps `fetch` and instruments `Response#json/text/clone` for fenced URLs.
 	 * - `xhr`: instruments `XMLHttpRequest#responseText/response` for fenced URLs.
 	 * - `jsonParse`: lets `JSON.parse` recognise bodies that came from fenced responses
@@ -79,12 +81,14 @@ export interface ProxyAnalyticsOptions {
 	 * - `cloneSafety`: unwraps tracking proxies before structuredClone, postMessage,
 	 *   IndexedDB writes and history state, which would otherwise throw DataCloneError.
 	 */
-	intercept?: {
-		fetch?: boolean
-		xhr?: boolean
-		jsonParse?: boolean
-		cloneSafety?: boolean
-	}
+	intercept?:
+		| false
+		| {
+				fetch?: boolean
+				xhr?: boolean
+				jsonParse?: boolean
+				cloneSafety?: boolean
+		  }
 	/** Field inventory (which paths exist in responses) is what lets the dashboard show never-read fields. */
 	inventory?: {
 		/** Fraction of responses to inventory. Default `1`. Set `0` to disable. */
@@ -305,4 +309,16 @@ export interface ProxyAnalytics {
 	uninstall(): void
 	/** Manually track data that didn't come through fetch/XHR (WebSocket messages, SDK results, ...). */
 	track<T>(data: T, options: { endpoint: string }): T
+	/**
+	 * A `fetch` that tracks calls to your `apis` without patching anything:
+	 * use it directly, or hand it to a client that takes a custom fetch
+	 * (Supabase's `global.fetch`, ky's `fetch`, openapi-fetch, tRPC). Calls
+	 * elsewhere pass straight through. Works with or without the global patch;
+	 * with `intercept: false` it's the only automatic tracking.
+	 *
+	 * Responses tracked through it are read with `.json()`. Clients that read
+	 * `.text()` and parse it themselves (ky, axios) also need the `jsonParse`
+	 * hook, which `intercept: false` turns off.
+	 */
+	fetch: typeof fetch
 }

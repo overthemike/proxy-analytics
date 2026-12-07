@@ -19,7 +19,9 @@ GET /api/products          6 responses
 
 It's framework-agnostic: it intercepts `fetch`, `XMLHttpRequest` and
 `JSON.parse`, so it works with React, Vue, Svelte, vanilla JS and any HTTP
-client built on those (axios, ky, TanStack Query, SWR, RTK Query, ...).
+client built on those (axios, ky, TanStack Query, SWR, RTK Query, ...). If you'd
+rather it patched nothing, use [`analytics.fetch`](#without-patching-globals-analyticsfetch)
+instead.
 
 - ~9.4 KB min+gzip, plus ~3 KB for restoring filtered responses (its one dependency, `genome`)
 - Only touches responses from the API roots you list; everything else passes through untouched
@@ -139,26 +141,59 @@ to be perfect to be useful, but these practices make the numbers sharper:
 
 Verified by the integration tests in this repo:
 
-| Library / API                                                    | Tracked | Notes                                                                         |
-| ---------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------- |
-| `fetch` + `Response#json()`                                      | yes     |                                                                               |
-| `fetch` + `Response#text()` + `JSON.parse`                       | yes     | via the scoped `JSON.parse` hook                                              |
-| `Response#clone()`                                               | yes     | each clone counts as a response                                               |
-| `XMLHttpRequest` (`responseText`, `responseType: 'json'`)        | yes     | independent of listener order                                                 |
-| axios (XHR and fetch adapters)                                   | yes     |                                                                               |
-| ky                                                               | yes     |                                                                               |
-| TanStack Query (`@tanstack/query-core`)                          | yes     | refetch structural sharing → bulk                                             |
-| SWR (React)                                                      | yes     | exact rendered fields reported                                                |
-| Redux Toolkit (auto-freeze, dev checks)                          | yes     | middleware walks → bulk; selectors → direct                                   |
-| Immer `produce`                                                  | yes     | frozen results stay tracked                                                   |
-| Zustand                                                          | yes     | stores references; reads tracked                                              |
-| Valtio                                                           | yes     | initial copy → bulk; later reads → direct                                     |
+| Library / API                                                    | Tracked | Notes                                                                                  |
+| ---------------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------- |
+| `fetch` + `Response#json()`                                      | yes     |                                                                                        |
+| `fetch` + `Response#text()` + `JSON.parse`                       | yes     | via the scoped `JSON.parse` hook                                                       |
+| `Response#clone()`                                               | yes     | each clone counts as a response                                                        |
+| `XMLHttpRequest` (`responseText`, `responseType: 'json'`)        | yes     | independent of listener order                                                          |
+| axios (XHR and fetch adapters)                                   | yes     |                                                                                        |
+| ky                                                               | yes     |                                                                                        |
+| TanStack Query (`@tanstack/query-core`)                          | yes     | refetch structural sharing → bulk                                                      |
+| SWR (React)                                                      | yes     | exact rendered fields reported                                                         |
+| Redux Toolkit (auto-freeze, dev checks)                          | yes     | middleware walks → bulk; selectors → direct                                            |
+| Immer `produce`                                                  | yes     | frozen results stay tracked                                                            |
+| Zustand                                                          | yes     | stores references; reads tracked                                                       |
+| Valtio                                                           | yes     | initial copy → bulk; later reads → direct                                              |
 | `structuredClone`, `postMessage`, IndexedDB, `history.pushState` | safe    | unwrapped automatically and recorded as bulk (they'd otherwise throw `DataCloneError`) |
-| Responses re-wrapped by frameworks (Next.js fetch dedupe)        | yes     | matched by URL through a `Response.prototype` hook                            |
-| `supabase-js` / `postgrest-js`, server or browser                | yes     | use `postgrestEndpointKey`                                                    |
-| Next.js server components, server actions, route handlers        | yes     | see [Server-side](#server-side-nodejs-nextjs-supabase)                        |
+| Responses re-wrapped by frameworks (Next.js fetch dedupe)        | yes     | matched by URL through a `Response.prototype` hook                                     |
+| `supabase-js` / `postgrest-js`, server or browser                | yes     | use `postgrestEndpointKey`                                                             |
+| Next.js server components, server actions, route handlers        | yes     | see [Server-side](#server-side-nodejs-nextjs-supabase)                                 |
 
 Pass `baseUrl` when using relative `apis` outside a browser.
+
+### Without patching globals: `analytics.fetch`
+
+If you'd rather nothing global were patched, install with `intercept: false`
+and use the `fetch` on the handle instead. It has the same signature as
+`fetch`, tracks calls to your `apis` exactly like the patched version
+(including [filtered responses](#filtered-responses)), and passes every other
+call straight through:
+
+```ts
+const analytics = install({ apis: 'https://api.shop.com', endpoint, intercept: false })
+
+const products = await (await analytics.fetch('https://api.shop.com/products')).json()
+```
+
+Most HTTP clients take a custom `fetch`, so it's usually wired in once:
+
+```ts
+createClient(url, key, { global: { fetch: analytics.fetch } }) // supabase-js
+ky.create({ fetch: analytics.fetch })
+createClient({ baseUrl, fetch: analytics.fetch }) // openapi-fetch
+httpBatchLink({ url, fetch: analytics.fetch }) // tRPC
+```
+
+Only calls that go through it are tracked, and only they ask an edge proxy
+for filtered responses, so the rest of the app always gets full responses.
+
+It calls whatever `fetch` the page has at the time, so other wrappers (Sentry,
+Next.js) still run. Clients that read the body with `.text()` and parse it
+themselves, like ky and axios, need the scoped `JSON.parse` hook: keep it with
+`intercept: { fetch: false, xhr: false }` instead of `intercept: false`.
+`analytics.fetch` also works with the global patch on; each call is tracked
+once.
 
 ## Server-side (Node.js, Next.js, Supabase)
 
@@ -278,7 +313,7 @@ install({
 	trackErrors: false, // also track non-2xx JSON responses
 	allowFiltering: true, // ask an edge proxy for filtered responses (Accept token on GETs to apis)
 	placeholder, // ({ endpoint, path, type, url }) => value | undefined, for fields the proxy removed
-	intercept: { fetch: true, xhr: true, jsonParse: true, cloneSafety: true },
+	intercept: { fetch: true, xhr: true, jsonParse: true, cloneSafety: true }, // or false: patch nothing
 	inventory: { sampleRate: 1, maxArrayItems: 100, sizes: true }, // sizes: raw size facts per field and response
 	paths: { dynamicKeys: DEFAULT_DYNAMIC_KEYS, maxKeysPerObject: 256, maxDepth: 32 },
 	worker: true, // true | false | URL of self-hosted dist/worker.js | () => Worker
@@ -297,6 +332,7 @@ analytics.enabled            // false if this session wasn't sampled
 analytics.sessionId
 await analytics.flush()      // send now
 analytics.track(data, { endpoint: 'WS prices' }) // manual tracking
+analytics.fetch(url, init)   // a tracking fetch, no patching needed (see above)
 analytics.uninstall()        // restore every patched global
 ```
 
