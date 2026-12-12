@@ -268,7 +268,7 @@ Clients without the SDK (a mobile app, another service, `curl`) never send it, s
 
 - **No preflight.** `Accept` stays a CORS-safelisted header. If adding the token would take the value past the 128 bytes browsers allow for that, it's left off, and that request just isn't filtered.
 - **Ignored by content negotiation.** `q=0` means "never send me this type".
-- **Versioned.** `v=1` is the protocol version the SDK reads. A proxy filters only for a version it writes IDs for. SDK 0.3 and earlier sent the token without `v`, which is version 0, and used IDs from `genome` 2, which this SDK can't read. Upgrade the proxy before the SDK.
+- **Versioned.** `v=1` is the protocol version the SDK reads. A proxy filters only for a version it writes IDs for. SDK 0.4 and earlier sent the token without `v`, which is version 0, and used IDs from `genome` 2, which this SDK can't read. Upgrade the proxy before the SDK.
 - **Never reaches your API.** The proxy should strip the token before forwarding (the hosted one does).
 
 `allowFiltering: false` stops the SDK sending it.
