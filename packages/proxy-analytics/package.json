@@ -86,6 +86,6 @@
 		"access": "public"
 	},
 	"dependencies": {
-		"genome": "^2.1.0"
+		"@proxy-analytics/protocol": "^1.0.0"
 	}
 }

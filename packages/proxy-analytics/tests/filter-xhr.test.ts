@@ -61,7 +61,7 @@ describe('XHR header lookups', () => {
 })
 
 describe('asking for filtered responses over XHR', () => {
-	const TOKEN = 'application/vnd.proxy-analytics.filter+json;q=0'
+	const TOKEN = 'application/vnd.proxy-analytics.filter+json;v=1;q=0'
 	const acceptOf = (setup?: (xhr: XMLHttpRequest) => void): Promise<string | null> =>
 		new Promise((resolve, reject) => {
 			const xhr = new XMLHttpRequest()

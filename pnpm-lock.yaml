@@ -70,9 +70,9 @@ importers:
 
   packages/proxy-analytics:
     dependencies:
-      genome:
-        specifier: ^2.1.0
-        version: 2.1.0
+      '@proxy-analytics/protocol':
+        specifier: ^1.0.0
+        version: 1.0.0
     devDependencies:
       '@reduxjs/toolkit':
         specifier: ^2.15.0
@@ -498,6 +498,10 @@ packages:
   '@pnpm/deps.graph-sequencer@1100.0.1':
     resolution: {integrity: sha512-pOr5+q1fLYKwFN3LAJuGZEnfXDcQ73zqgDHMtGy+K+uIoUqyY+6MeDCWFwfu+4EFuq76I5EPFofoNAI+Bmmq4A==}
     engines: {node: '>=22.13'}
+
+  '@proxy-analytics/protocol@1.0.0':
+    resolution: {integrity: sha512-wTsUc2r603tOaMiNBYycvLRy2joAnuUoFEMdXuYgqJqKOob9URIqhonNi7Z4iSOvcHlUsGhRxiHb6FD/9JNutA==}
+    engines: {node: '>=20'}
 
   '@publint/pack@0.1.7':
     resolution: {integrity: sha512-4EDEmvxWtgsCnnVeBvtFIFZtUhPPt1+bA9JrSwU4Sa//6oKtzCSlGGXYJr44OD9aGISymbieJ4mCKHUygUDU+g==}
@@ -1072,8 +1076,8 @@ packages:
   function-bind@1.1.2:
     resolution: {integrity: sha512-7XHNxH7qX9xG5mIwxkhumTox/MIRNcOgDrxWsMt2pAr23WHp6MrRlN7FBSFpCpr+oVO0F744iUgR82nJMfG2SA==}
 
-  genome@2.1.0:
-    resolution: {integrity: sha512-UfwadkEEsRuHU5kGTnAXsafs7wcS8iZALCoxzI+vFYsLpXlxa2M9bO3n8tLSillG9Upgtp61dX6V7ts7uEHYeg==}
+  genome@3.0.0:
+    resolution: {integrity: sha512-lzx+0xoUCA8StCMIrBh2SQpYDp1bC07dJp24LGuIqhHdNaM9InvnZsI8+4FWgCoP4Ie0/XQwHhsPpqv5bYuuQg==}
     engines: {node: '>=20'}
 
   get-caller-file@2.0.5:
@@ -2095,6 +2099,10 @@ snapshots:
 
   '@pnpm/deps.graph-sequencer@1100.0.1': {}
 
+  '@proxy-analytics/protocol@1.0.0':
+    dependencies:
+      genome: 3.0.0
+
   '@publint/pack@0.1.7':
     dependencies:
       tinyexec: 1.4.0
@@ -2550,7 +2558,7 @@ snapshots:
 
   function-bind@1.1.2: {}
 
-  genome@2.1.0: {}
+  genome@3.0.0: {}
 
   get-caller-file@2.0.5: {}
 

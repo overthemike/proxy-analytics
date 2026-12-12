@@ -21,6 +21,6 @@ export const KEEPALIVE_LIMIT = 60_000
 
 /**
  * Set by the edge proxy on responses it removed fields from: a
- * genome/protocol ID naming each removed path and its type.
+ * @proxy-analytics/protocol ID naming each removed path and its type.
  */
-export const FILTER_HEADER = 'x-pa-filter'
+export { FILTER_HEADER } from '@proxy-analytics/protocol'

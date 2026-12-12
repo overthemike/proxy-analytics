@@ -118,6 +118,8 @@ export interface EndpointReport {
 	/** [responses, chars] of filtered responses. */
 	filtered: [number, number]
 	paths: Record<string, PathReport>
+	/** Unsampled watch on removed fields: responses, and path → [any, direct, bulk]. Only when sent. */
+	restored?: { responses: number; reads: Record<string, [number, number, number]> }
 }
 export type Report = Record<string, EndpointReport>
 
@@ -201,6 +203,16 @@ export function mergeBatches(batches: readonly Batch[]): Report {
 				size[0] += n
 				size[1] += chars
 				size[2] += extra
+			}
+			if (e.restored) {
+				const restored = r.restored ?? { responses: 0, reads: {} }
+				r.restored = restored
+				restored.responses += e.restored[0]
+				for (const [i, any, direct, bulk] of e.restored[1]) {
+					const path = b.paths[i]!
+					const prev = restored.reads[path] ?? [0, 0, 0]
+					restored.reads[path] = [prev[0] + any, prev[1] + direct, prev[2] + bulk]
+				}
 			}
 		}
 	}

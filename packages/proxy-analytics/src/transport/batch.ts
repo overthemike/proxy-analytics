@@ -12,22 +12,39 @@ import type {
 } from '../types'
 import type { InventorySnapshot } from './inventory'
 
+type PathReads = Array<[string, number, number, number]>
+
 /** Reads taken out of the live counters (which are reset). */
 export type ReadsSnapshot = Array<{
 	key: string
 	responses: number
-	reads: Array<[string, number, number, number]>
+	reads: PathReads
+	/** Filtered responses watched (sampled or not), and reads of their removed paths. */
+	restored: number
+	restoredReads: PathReads
 }>
 
 export function takeReads(stats: Iterable<EndpointStats>, table: PathTable): ReadsSnapshot {
 	const out: ReadsSnapshot = []
+	const paths = (counts: EndpointStats['counts']): PathReads => {
+		const reads: PathReads = []
+		for (const [id, c] of counts) reads.push([table.byId[id]!.path, c.any, c.direct, c.bulk])
+		return reads
+	}
 	for (const s of stats) {
-		if (s.responses === 0 && s.counts.size === 0) continue
-		const reads: Array<[string, number, number, number]> = []
-		for (const [id, c] of s.counts) reads.push([table.byId[id]!.path, c.any, c.direct, c.bulk])
-		out.push({ key: s.key, responses: s.responses, reads })
+		if (s.responses === 0 && s.counts.size === 0 && s.restored === 0 && s.restoredCounts.size === 0)
+			continue
+		out.push({
+			key: s.key,
+			responses: s.responses,
+			reads: paths(s.counts),
+			restored: s.restored,
+			restoredReads: paths(s.restoredCounts),
+		})
 		s.responses = 0
 		s.counts.clear()
+		s.restored = 0
+		s.restoredCounts.clear()
 	}
 	return out
 }
@@ -60,12 +77,14 @@ export function buildBatch(
 		return e
 	}
 
+	const tuples = (list: PathReads): ReadTuple[] =>
+		list.map(([p, any, direct, bulk]): ReadTuple => [idx(p), any, direct, bulk])
 	for (const r of reads) {
 		const e = entry(r.key)
-		e.responses = r.responses
-		if (r.reads.length > 0) {
-			e.reads = r.reads.map(([p, any, direct, bulk]): ReadTuple => [idx(p), any, direct, bulk])
-		}
+		if (r.responses > 0 || r.reads.length > 0) e.responses = r.responses
+		if (r.reads.length > 0) e.reads = tuples(r.reads)
+		if (r.restored > 0 || r.restoredReads.length > 0)
+			e.restored = [r.restored, tuples(r.restoredReads)]
 	}
 	for (const [key, inv] of inventory) {
 		if (inv.inventoried === 0) continue

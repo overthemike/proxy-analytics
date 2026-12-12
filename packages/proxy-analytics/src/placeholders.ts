@@ -1,4 +1,4 @@
-import { type LeafType, parseId } from 'genome/protocol'
+import { type LeafType, parseId } from '@proxy-analytics/protocol'
 import type { ReportError } from './plugins'
 import { TYPE_BIT, type TypeHints, typeBit } from './tracker/paths'
 import type { RemovedField, ResponseEvent } from './types'
@@ -57,7 +57,7 @@ const copy = (value: unknown): unknown =>
 	value !== null && typeof value === 'object' ? structuredClone(value) : value
 
 /**
- * Swaps genome's placeholders for the app's own (the `placeholder` option),
+ * Swaps the protocol's placeholders for the app's own (the `placeholder` option),
  * in place, after `verify` filled them in. Called once per removed path;
  * `undefined` keeps the default. A throwing function, or a value that isn't
  * JSON (a function, symbol, bigint), is reported and that path keeps the
