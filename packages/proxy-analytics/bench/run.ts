@@ -11,7 +11,7 @@ const table = createPathTable({
 	maxDepth: 32,
 })
 const tracker = createTracker(table)
-const stats = (): EndpointStats => ({ key: 'bench', responses: 0, counts: new Map() })
+const stats = (): EndpointStats => ({ key: 'bench', responses: 0, counts: new Map(), restored: 0, restoredCounts: new Map() })
 
 const makeList = (n: number) => ({
 	page: 1,

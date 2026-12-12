@@ -23,7 +23,7 @@ client built on those (axios, ky, TanStack Query, SWR, RTK Query, ...). If you'd
 rather it patched nothing, use [`analytics.fetch`](#without-patching-globals-analyticsfetch)
 instead.
 
-- ~9.4 KB min+gzip, plus ~3 KB for restoring filtered responses (its one dependency, `genome`)
+- ~9.4 KB min+gzip, plus ~4 KB for restoring filtered responses (its one dependency, `@proxy-analytics/protocol`)
 - Only touches responses from the API roots you list; everything else passes through untouched
 - Never changes request bodies. The only header it touches is `Accept` on GETs to your `apis`, to tell an edge proxy it can [restore filtered responses](#filtered-responses) (`allowFiltering: false` turns that off)
 - Parses and inventories responses in a web worker when available
@@ -211,7 +211,7 @@ export async function register() {
 			apis: `${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1`,
 			endpoint: process.env.PROXY_ANALYTICS_ENDPOINT,
 			endpointKey: postgrestEndpointKey, // GET cases?select=*, one report per query
-			responseSampleRate: 0.1, // per response; sampleRate is per process on a server
+			responseSampleRate: 0.1, // per response; sampleRate is per process on a server (removed fields are watched on every response)
 		})
 	}
 }
@@ -248,24 +248,27 @@ example only installs in Node).
 
 ## Filtered responses
 
-An edge proxy in front of your API can remove fields you've turned off from its responses, to save bandwidth without changing the API. [proxyanalytics.dev](https://proxyanalytics.dev) offers one; any proxy that follows the protocol below works the same way. It labels each response it changed with an `x-pa-filter` header: a [`genome/protocol`](https://www.npmjs.com/package/genome) ID naming every removed field and its type. When the SDK sees that header on a response from your `apis`, it:
+An edge proxy in front of your API can remove fields you've turned off from its responses, to save bandwidth without changing the API. [proxyanalytics.dev](https://proxyanalytics.dev) offers one; any proxy that follows the protocol below works the same way. It labels each response it changed with an `x-pa-filter` header: a [`@proxy-analytics/protocol`](https://www.npmjs.com/package/@proxy-analytics/protocol) ID naming every removed field and its type. When the SDK sees that header on a response from your `apis`, it:
 
 - puts a typed placeholder (`''`, `0`, `false`, `null`, `{}` or `[]`) back at each removed field
-- checks the result against the header using [`genome/protocol`](https://www.npmjs.com/package/genome)
+- checks the result against the header using `@proxy-analytics/protocol`
 - hands your app the restored value, so the app sees the same shape as before and nothing breaks on a missing key
 
 This happens for every filtered response, including ones that sampling or a plugin skips for tracking. Reads of a placeholder are tracked like any other read, which is how a dashboard can tell that a field you turned off is still in use.
 
+That check isn't sampled. Every filtered response is watched for reads of its removed fields, including responses outside `responseSampleRate`, so a rare code path that still reads a removed field is seen the first time it runs, not one time in ten. Those reads go into a separate `restored` count in each batch (see [Wire format](#wire-format-v1)); the main counts stay sampled. For a response outside the sample, only reads of removed fields are recorded, nothing else. A plugin's `onResponse` veto still applies: a vetoed response isn't watched.
+
 The proxy only filters responses the SDK asked for. On GET requests to your `apis`, the SDK adds one media type to `Accept`, keeping whatever the app sent:
 
 ```
-Accept: application/json, application/vnd.proxy-analytics.filter+json;q=0
+Accept: application/json, application/vnd.proxy-analytics.filter+json;v=1;q=0
 ```
 
 Clients without the SDK (a mobile app, another service, `curl`) never send it, so they always get full responses. Three properties keep it harmless:
 
 - **No preflight.** `Accept` stays a CORS-safelisted header. If adding the token would take the value past the 128 bytes browsers allow for that, it's left off, and that request just isn't filtered.
 - **Ignored by content negotiation.** `q=0` means "never send me this type".
+- **Versioned.** `v=1` is the protocol version the SDK reads. A proxy filters only for a version it writes IDs for. SDK 0.3 and earlier sent the token without `v`, which is version 0, and used IDs from `genome` 2, which this SDK can't read. Upgrade the proxy before the SDK.
 - **Never reaches your API.** The proxy should strip the token before forwarding (the hosted one does).
 
 `allowFiltering: false` stops the SDK sending it.
@@ -423,7 +426,8 @@ preflight), via `sendBeacon` on page hide:
 			"body": [3, 2412], // [responses, chars]: body length, where the text was available
 			"wire": [3, 610, 2412], // [responses, encoded, decoded] from Resource Timing, when exposed
 			"filtered": [1, 803], // [responses, chars as received] of filtered responses
-			"placeholders": [[2, 1, 1]] // [pathIndex, responses, types]: the app's own placeholders, see below
+			"placeholders": [[2, 1, 1]], // [pathIndex, responses, types]: the app's own placeholders, see below
+			"restored": [12, [[3, 1, 1, 0]]] // [responses, reads]: removed fields, never sampled, see below
 		}
 	]
 }
@@ -445,8 +449,15 @@ placeholder (the `placeholder` option): in how many inventoried responses, and
 the JSON types of the placeholders used. Never the values: the function sees
 the URL and can return anything.
 
-`sizes`, `body`, `wire`, `filtered` and `placeholders` are left out when
-there's nothing to report.
+`restored` covers every response the edge proxy filtered (that checked out),
+sampled or not, and reads of the fields it removed, in the same
+`[pathIndex, any, direct, bulk]` form as `reads`. It isn't sampled, so don't
+scale it by `rate`: it answers one question, "is a removed field being read?",
+and isn't meant for usage statistics. Sampled filtered responses count in both
+`reads` and `restored`.
+
+`sizes`, `body`, `wire`, `filtered`, `placeholders` and `restored` are left out
+when there's nothing to report.
 
 ## Performance
 

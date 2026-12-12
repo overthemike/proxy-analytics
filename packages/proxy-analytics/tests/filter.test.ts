@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { isTracked } from '../src/index'
 import { startFilteringServer } from './filter-server'
-import { type Harness, product, readPaths, setup } from './helpers'
+import { type Harness, product, readPaths, setup, startServer } from './helpers'
 
 let server: Awaited<ReturnType<typeof startFilteringServer>>
 let h: Harness
@@ -47,11 +47,14 @@ describe('responses filtered by the edge proxy', () => {
 	})
 
 	it('are restored even when sampling skips tracking them', async () => {
-		h = setup({ apis: api(), responseSampleRate: 0 })
+		h = setup({ apis: api(), baseUrl: server.origin, responseSampleRate: 0 })
 		const data = await (await fetch(`${api()}/products/5`)).json()
-		expect(isTracked(data)).toBe(false)
 		expect(data).toEqual(restored(5))
-		expect(await h.report()).toEqual({})
+		// Outside the sample: nothing in the main counts, only the watch on removed fields.
+		const r = (await h.report())[ENDPOINT]!
+		expect(r.responses).toBe(0)
+		expect(r.paths).toEqual({})
+		expect(r.restored?.responses).toBe(1)
 	})
 
 	it('are restored even when a plugin vetoes tracking, and skip body plugins', async () => {
@@ -84,8 +87,98 @@ describe('responses filtered by the edge proxy', () => {
 	})
 })
 
+describe('watching removed fields (restored), sampled or not', () => {
+	type P = ReturnType<typeof product>
+	const LISTING = 'GET /api/listing'
+
+	it('counts reads of removed fields in responses outside the sample, and nothing else', async () => {
+		h = setup({ apis: api(), baseUrl: server.origin, responseSampleRate: 0 })
+		const a = (await (await fetch(`${api()}/products/1`)).json()) as P
+		void a.description
+		void a.description // once per response
+		void a.name // not removed: not watched
+		const b = (await (await fetch(`${api()}/products/2`)).json()) as P
+		void b.vendor.internalCode
+		const r = (await h.report())[ENDPOINT]!
+		expect(r.responses).toBe(0)
+		expect(r.paths).toEqual({})
+		expect(r.restored).toEqual({
+			responses: 2,
+			reads: { description: [1, 1, 0], 'vendor.internalCode': [1, 1, 0] },
+		})
+	})
+
+	it('sees removed fields read in bulk (JSON.stringify, spread) as bulk', async () => {
+		h = setup({ apis: api(), baseUrl: server.origin, responseSampleRate: 0 })
+		const a = (await (await fetch(`${api()}/products/1`)).json()) as P
+		JSON.stringify(a)
+		const b = (await (await fetch(`${api()}/products/2`)).json()) as P
+		void { ...b }
+		const r = (await h.report())[ENDPOINT]!
+		expect(r.restored?.reads.description).toEqual([2, 0, 2])
+		expect(Object.keys(r.restored?.reads ?? {}).sort()).toEqual([
+			'description',
+			'vendor.internalCode',
+		])
+		expect(r.paths).toEqual({})
+	})
+
+	it('covers sampled filtered responses too, alongside their main counts', async () => {
+		h = setup({ apis: api(), baseUrl: server.origin })
+		const a = (await (await fetch(`${api()}/products/3`)).json()) as P
+		void a.name
+		void a.description
+		const r = (await h.report())[ENDPOINT]!
+		expect(r.responses).toBe(1)
+		expect(readPaths(r)).toEqual(['description', 'name'])
+		expect(r.restored).toEqual({ responses: 1, reads: { description: [1, 1, 0] } })
+	})
+
+	it('matches removed fields inside lists', async () => {
+		h = setup({ apis: api(), baseUrl: server.origin, responseSampleRate: 0 })
+		const data = (await (await fetch(`${api()}/listing`)).json()) as { items: P[] }
+		for (const item of data.items) void item.price.amount
+		void data.items[0]!.name
+		const r = (await h.report())[LISTING]!
+		expect(r.restored).toEqual({ responses: 1, reads: { 'items[*].price.amount': [1, 1, 0] } })
+	})
+
+	it('leaves out responses a plugin vetoed, even outside the sample', async () => {
+		h = setup({
+			apis: api(),
+			baseUrl: server.origin,
+			responseSampleRate: 0,
+			plugins: [{ name: 'veto', onResponse: () => false }],
+		})
+		const data = (await (await fetch(`${api()}/products/4`)).json()) as P
+		expect(data).toEqual(restored(4))
+		expect(isTracked(data)).toBe(false)
+		void data.description
+		expect(await h.report()).toEqual({})
+	})
+
+	it("doesn't ask plugins about unfiltered responses outside the sample", async () => {
+		const onResponse = vi.fn(() => true)
+		const plain = await startServer()
+		try {
+			h = setup({
+				apis: `${plain.origin}/api`,
+				baseUrl: plain.origin,
+				responseSampleRate: 0,
+				plugins: [{ name: 'spy', onResponse }],
+			})
+			const data = await (await fetch(`${plain.origin}/api/products/1`)).json()
+			expect(isTracked(data)).toBe(false)
+			expect(onResponse).not.toHaveBeenCalled()
+			expect(await h.report()).toEqual({})
+		} finally {
+			await plain.close()
+		}
+	})
+})
+
 describe('asking for filtered responses (the Accept token)', () => {
-	const TOKEN = 'application/vnd.proxy-analytics.filter+json;q=0'
+	const TOKEN = 'application/vnd.proxy-analytics.filter+json;v=1;q=0'
 	const accept = async (init?: RequestInit, input: string | Request = `${api()}/accept`) =>
 		((await (await fetch(input, init)).json()) as { accept: string | null }).accept
 

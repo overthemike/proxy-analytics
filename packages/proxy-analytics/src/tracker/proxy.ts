@@ -20,6 +20,28 @@ export interface EndpointStats {
 	responses: number
 	/** pathId → counters since the last flush. */
 	readonly counts: Map<number, Counter>
+	/**
+	 * Filtered responses watched since the last flush, sampled or not: every
+	 * response the edge proxy removed fields from that verified.
+	 */
+	restored: number
+	/** pathId → counters for removed paths only, over `restored` responses. */
+	readonly restoredCounts: Map<number, Counter>
+}
+
+/** How a response is tracked. */
+export interface WrapOptions {
+	/**
+	 * Path ids the edge proxy removed from this response. Reads of them also
+	 * count toward `restored`, sampled or not.
+	 */
+	readonly removed?: ReadonlySet<number>
+	/**
+	 * False for a filtered response outside the sample: only reads of `removed`
+	 * paths are recorded (into `restoredCounts`); the main counters and
+	 * first-read hooks don't see it. Default true.
+	 */
+	readonly main?: boolean
 }
 
 export type FirstReadHook = (stats: EndpointStats, node: PathNode, kind: ReadKind) => void
@@ -31,12 +53,16 @@ interface TrackContext {
 	readonly onFirst: FirstReadHook | undefined
 	/** pathId → bitmask of read kinds already recorded for this response. */
 	readonly bits: Map<number, number>
+	/** Removed path ids (filtered responses only). */
+	readonly removed: ReadonlySet<number> | undefined
+	/** Whether reads count toward the main (sampled) counters. */
+	readonly main: boolean
 }
 
 export interface Tracker {
 	readonly table: PathTable
 	/** Wraps a parsed response body. Non-trackable values are returned as-is. */
-	wrap<T>(data: T, stats: EndpointStats): T
+	wrap<T>(data: T, stats: EndpointStats, options?: WrapOptions): T
 }
 
 interface HandlerState {
@@ -105,7 +131,21 @@ const isTrackable = (value: object): boolean => {
 // Recording
 // ---------------------------------------------------------------------------
 
+const bump = (counts: Map<number, Counter>, id: number, prev: number, bit: number): void => {
+	let counter = counts.get(id)
+	if (counter === undefined) {
+		counter = { any: 0, direct: 0, bulk: 0 }
+		counts.set(id, counter)
+	}
+	if (prev === 0) counter.any++
+	if (bit === DIRECT) counter.direct++
+	else counter.bulk++
+}
+
 const record = (ctx: TrackContext, node: PathNode, bit: number): void => {
+	// Outside the sample only removed paths matter; inside it, the check waits
+	// until after the per-response dedupe below, so repeat reads skip it.
+	if (!ctx.main && !(ctx.removed?.has(node.id) ?? false)) return
 	let prev: number
 	if (node.lastCtx === ctx) {
 		prev = node.lastBits
@@ -120,16 +160,9 @@ const record = (ctx: TrackContext, node: PathNode, bit: number): void => {
 	node.lastBits = next
 	ctx.bits.set(node.id, next)
 
-	const counts = ctx.stats.counts
-	let counter = counts.get(node.id)
-	if (counter === undefined) {
-		counter = { any: 0, direct: 0, bulk: 0 }
-		counts.set(node.id, counter)
-	}
-	if (prev === 0) counter.any++
-	if (bit === DIRECT) counter.direct++
-	else counter.bulk++
-
+	if (ctx.removed?.has(node.id)) bump(ctx.stats.restoredCounts, node.id, prev, bit)
+	if (!ctx.main) return
+	bump(ctx.stats.counts, node.id, prev, bit)
 	if (ctx.onFirst !== undefined) ctx.onFirst(ctx.stats, node, bit === DIRECT ? 'direct' : 'bulk')
 }
 
@@ -543,13 +576,22 @@ const create = (target: object, ctx: TrackContext, node: PathNode): object => {
 export function createTracker(table: PathTable, onFirst?: FirstReadHook): Tracker {
 	return {
 		table,
-		wrap<T>(data: T, stats: EndpointStats): T {
+		wrap<T>(data: T, stats: EndpointStats, options?: WrapOptions): T {
 			if (typeof data !== 'object' || data === null) return data
 			if (stateOf(data) !== undefined) return data
 			const existing = ROOTS.get(data)
 			if (existing !== undefined) return existing as T
 			if (!isTrackable(data)) return data
-			const ctx: TrackContext = { stats, table, onFirst, bits: new Map() }
+			const removed =
+				options?.removed !== undefined && options.removed.size > 0 ? options.removed : undefined
+			const ctx: TrackContext = {
+				stats,
+				table,
+				onFirst,
+				bits: new Map(),
+				removed,
+				main: options?.main ?? true,
+			}
 			const proxy = create(data, ctx, table.root)
 			ROOTS.set(data, proxy)
 			return proxy as T

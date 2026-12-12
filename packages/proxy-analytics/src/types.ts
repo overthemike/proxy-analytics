@@ -199,7 +199,11 @@ export interface ProxyAnalyticsPlugin {
 	setup?(api: PluginApi): (() => void) | undefined
 	/** Before a fenced request is sent. Must be synchronous (XHR#send is). */
 	onRequest?(event: RequestEvent): void
-	/** When a fenced response arrives. Return `false` to leave it untracked. */
+	/**
+	 * When a fenced response arrives. Return `false` to leave it untracked.
+	 * Called for sampled responses, and for filtered ones outside the sample
+	 * (whose removed fields are still watched unless this vetoes them).
+	 */
 	onResponse?(event: ResponseEvent): boolean | undefined
 	/** Rewrite the raw body before parsing (e.g. decode a compressed packet into JSON text). */
 	transformBody?(body: string, event: ResponseEvent): string
@@ -278,6 +282,14 @@ export interface EndpointBatch {
 	filtered?: [responses: number, chars: number]
 	/** Fields that got the app's own placeholder (the `placeholder` option), in inventoried responses. */
 	placeholders?: PlaceholderTuple[]
+	/**
+	 * Every response the edge proxy filtered (that verified), and reads of the
+	 * fields it removed. Not sampled, so not scaled by `rate`: it covers
+	 * responses outside `responseSampleRate` too, and only answers "is a
+	 * removed field being read?". Reads count each response once per path, as
+	 * in `reads`.
+	 */
+	restored?: [responses: number, reads: ReadTuple[]]
 }
 
 export interface Batch {

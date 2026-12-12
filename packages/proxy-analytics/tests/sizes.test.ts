@@ -1,5 +1,5 @@
 import { runInNewContext } from 'node:vm'
-import { filter } from 'genome/protocol'
+import { filter } from '@proxy-analytics/protocol'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_MAX_DEPTH, DEFAULT_MAX_KEYS_PER_OBJECT } from '../src/constants'
 import { wireSizes } from '../src/resource-timing'

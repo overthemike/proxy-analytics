@@ -118,6 +118,8 @@ export interface PathTable {
 	readonly byId: PathNode[]
 	child(parent: PathNode, key: string): PathNode | undefined
 	star(parent: PathNode): PathNode | undefined
+	/** The shared `{*}` child, for paths written with it. */
+	dynamic(parent: PathNode): PathNode | undefined
 }
 
 export function createPathTable(config: PathConfig): PathTable {
@@ -175,7 +177,40 @@ export function createPathTable(config: PathConfig): PathTable {
 			parent.star = make(joinStar(parent.path), parent.depth + 1)
 			return parent.star
 		},
+		dynamic(parent) {
+			if (parent.dynamic !== undefined) return parent.dynamic
+			if (parent.depth >= config.maxDepth) return undefined
+			return dynamicChild(parent)
+		},
 	}
+}
+
+const PATH_SEGMENT = /\[\*\]|\{\*\}|\["(?:[^"\\]|\\.)*"\]|[^.[]+/g
+
+/**
+ * The node for a path written out (`items[*].price.amount`, `byId.{*}.name`,
+ * `["odd key"]`), as the edge proxy's filter IDs write them. Keys go through
+ * `child`, so id-like keys land on `{*}` exactly as reads do. Undefined past
+ * `maxDepth` or for an unparseable path.
+ */
+export function nodeFor(table: PathTable, path: string): PathNode | undefined {
+	let node: PathNode | undefined = table.root
+	for (const segment of path.match(PATH_SEGMENT) ?? []) {
+		if (node === undefined) return undefined
+		if (segment === STAR) node = table.star(node)
+		else if (segment === DYNAMIC) node = table.dynamic(node)
+		else if (segment.startsWith('["')) {
+			let key: unknown
+			try {
+				key = JSON.parse(segment.slice(1, -1))
+			} catch {
+				return undefined
+			}
+			if (typeof key !== 'string') return undefined
+			node = table.child(node, key)
+		} else node = table.child(node, segment)
+	}
+	return node === table.root ? undefined : node
 }
 
 // ---------------------------------------------------------------------------

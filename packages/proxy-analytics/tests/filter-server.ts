@@ -1,11 +1,11 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { filter } from 'genome/protocol'
+import { filter } from '@proxy-analytics/protocol'
 import { product, productList } from './helpers'
 
 /**
  * Plays the edge proxy: serves products with fields removed by
- * genome/protocol, labelled with x-pa-filter, the way the edge proxy does.
+ * @proxy-analytics/protocol, labelled with x-pa-filter, the way the edge proxy does.
  *   /api/products/:id          description + vendor.internalCode removed, header exposed
  *   /api/hidden/products/:id   same, but the header isn't exposed to browsers (CORS)
  *   /api/forged/products/:id   an x-pa-filter that doesn't match the body
