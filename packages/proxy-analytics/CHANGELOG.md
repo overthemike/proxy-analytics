@@ -1,5 +1,12 @@
 # proxy-analytics
 
+## 0.5.0
+
+### Minor Changes
+
+- b973afa: Restore filtered responses with `@proxy-analytics/protocol` 1.0, which replaces `genome/protocol`. The Accept token now carries the protocol version (`application/vnd.proxy-analytics.filter+json;v=1;q=0`), and `x-pa-filter` IDs use the `genome` 3 format. This SDK can't read IDs from a proxy on `genome` 2: upgrade the edge proxy to protocol 1 before this release. A protocol 1 proxy sends SDK 0.3 and earlier full responses, so the proxy can go first.
+- b973afa: Watch removed fields on every filtered response, not only sampled ones. Batches gain an optional per-endpoint `restored: [responses, reads]`: every response the edge proxy filtered, and reads of the fields it removed, never sampled (so not scaled by `rate`). Responses outside `responseSampleRate` record only those reads; the main counts and the meaning of `rate` are unchanged. A plugin's `onResponse` is now also asked about filtered responses outside the sample, and its veto keeps them unwatched.
+
 ## 0.4.0
 
 ### Minor Changes
